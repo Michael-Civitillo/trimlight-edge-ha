@@ -3,7 +3,7 @@
   "name": "Trimlight Edge",
   "codeowners": ["@Michael-Civitillo"],
   "config_flow": true,
-  "dependencies": [],
+  "dependencies": ["network"],
   "documentation": "https://github.com/Michael-Civitillo/trimlight-edge-ha",
   "integration_type": "hub",
   "iot_class": "cloud_polling",

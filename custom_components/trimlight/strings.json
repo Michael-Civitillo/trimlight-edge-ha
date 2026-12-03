@@ -3,10 +3,35 @@
     "step": {
       "user": {
         "title": "Connect to Trimlight Edge",
+        "description": "Choose how Home Assistant reaches your lights. Over your local network it talks to the controller directly, with no Trimlight account and no internet. Through the Trimlight cloud it needs API credentials from Trimlight.",
+        "menu_options": {
+          "local": "Local network",
+          "cloud": "Trimlight cloud"
+        }
+      },
+      "local": {
+        "title": "Connect to a controller on your network",
+        "description": "Home Assistant looks for controllers on your network and lists the ones it finds. If yours is not listed, type its IP address or hostname.\n\nA controller answers one app at a time, so close the Trimlight app on your phone before you continue.",
+        "data": {
+          "host": "Controller"
+        },
+        "data_description": {
+          "host": "A controller from the list, or the IP address or hostname of one."
+        }
+      },
+      "cloud": {
+        "title": "Connect to the Trimlight cloud",
         "description": "Enter your Trimlight API credentials. You can [apply for a Client ID and Client Secret]({apply_url}) on Trimlight's website.",
         "data": {
           "client_id": "Client ID",
           "client_secret": "Client Secret"
+        }
+      },
+      "reconfigure": {
+        "title": "Change the controller's address",
+        "description": "Enter the controller's new IP address or hostname. A controller answers one app at a time, so close the Trimlight app on your phone first.",
+        "data": {
+          "host": "IP address or hostname"
         }
       },
       "reauth_confirm": {
@@ -20,12 +45,18 @@
     "error": {
       "cannot_connect": "Unable to connect. Verify your Client ID and Client Secret.",
       "invalid_auth": "Trimlight rejected these credentials. Verify your Client ID and Client Secret.",
+      "cannot_connect_local": "Could not connect to a Trimlight Edge controller at that address. Check the address, and that the controller is on the same network as Home Assistant.",
+      "no_answer": "The controller accepted the connection but did not answer. It answers one app at a time: close the Trimlight app on your phone, wait a few seconds, and try again.",
+      "different_controller": "A different controller answers at that address. To set that one up, add it as a new controller instead.",
       "unknown": "An unexpected error occurred."
     },
     "abort": {
-      "already_configured": "This Trimlight account is already configured.",
+      "already_configured": "This Trimlight account or controller is already configured.",
       "reauth_successful": "Re-authentication was successful.",
-      "reauth_failed": "The configuration entry to re-authenticate no longer exists."
+      "reauth_failed": "The configuration entry to re-authenticate no longer exists.",
+      "reconfigure_successful": "The controller's address was updated.",
+      "reconfigure_failed": "The configuration entry to change no longer exists.",
+      "reconfigure_cloud": "Only a controller connected over the local network has an address to change. To update cloud credentials, remove the integration entry and add it again."
     }
   },
   "issues": {

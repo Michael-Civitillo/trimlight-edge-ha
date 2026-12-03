@@ -25,20 +25,37 @@ pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 VALID_INPUT = {CONF_CLIENT_ID: "test_id", CONF_CLIENT_SECRET: "test_secret"}
 
 
-async def test_user_step_shows_form(hass):
+async def _start_cloud(hass):
+    """Open the setup dialog and choose the Trimlight cloud."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
     )
-    assert result["type"] == FlowResultType.FORM
+    assert result["type"] == FlowResultType.MENU
+    return await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "cloud"}
+    )
+
+
+async def test_user_step_offers_local_and_cloud(hass):
+    """Setup starts by asking how the lights are reached, local first."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    assert result["type"] == FlowResultType.MENU
     assert result["step_id"] == "user"
+    assert result["menu_options"] == ["local", "cloud"]
+
+
+async def test_cloud_step_shows_form(hass):
+    result = await _start_cloud(hass)
+    assert result["type"] == FlowResultType.FORM
+    assert result["step_id"] == "cloud"
     assert result["errors"] == {}
 
 
 async def test_user_step_links_to_the_credentials_form(hass):
     """The setup form links to Trimlight's credentials application form."""
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_USER}
-    )
+    result = await _start_cloud(hass)
     # Asserted as a literal, not against the constant: deriving it from
     # API_BASE_URL means an edit there would silently retarget a user-facing
     # link, and a self-referential assertion would stay green.
@@ -91,9 +108,7 @@ async def test_user_step_success(hass):
         mock_api = mock_api_cls.return_value
         mock_api.get_devices = AsyncMock(return_value=MOCK_DEVICE_LIST)
 
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_cloud(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], user_input=VALID_INPUT
         )
@@ -121,9 +136,7 @@ async def test_user_step_cannot_connect(hass):
         mock_api = mock_api_cls.return_value
         mock_api.get_devices = AsyncMock(side_effect=TrimlightApiError("fail"))
 
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_cloud(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], user_input=VALID_INPUT
         )
@@ -147,9 +160,7 @@ async def test_user_step_invalid_auth(hass):
             side_effect=TrimlightAuthError("API auth error 10001: auth error")
         )
 
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_cloud(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], user_input=VALID_INPUT
         )
@@ -171,9 +182,7 @@ async def test_user_step_unknown_error(hass):
         mock_api = mock_api_cls.return_value
         mock_api.get_devices = AsyncMock(side_effect=Exception("boom"))
 
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_cloud(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], user_input=VALID_INPUT
         )
@@ -204,18 +213,14 @@ async def test_already_configured_aborts(hass):
         mock_api.get_devices = AsyncMock(return_value=MOCK_DEVICE_LIST)
 
         # First setup
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_cloud(hass)
         first_result = await hass.config_entries.flow.async_configure(
             result["flow_id"], user_input=VALID_INPUT
         )
         await hass.async_block_till_done()
 
         # Second setup with same client_id
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_cloud(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], user_input=VALID_INPUT
         )
@@ -273,9 +278,7 @@ async def test_retry_after_a_failed_attempt_is_not_blocked(hass):
 
         # First attempt: wrong secret. The form comes back with an error and
         # this flow stays in progress.
-        first = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        first = await _start_cloud(hass)
         first = await hass.config_entries.flow.async_configure(
             first["flow_id"], user_input=VALID_INPUT
         )
@@ -284,9 +287,7 @@ async def test_retry_after_a_failed_attempt_is_not_blocked(hass):
 
         # The user starts over rather than reusing that dialog.
         mock_api.get_devices = AsyncMock(return_value=MOCK_DEVICE_LIST)
-        second = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        second = await _start_cloud(hass)
         second = await hass.config_entries.flow.async_configure(
             second["flow_id"], user_input=VALID_INPUT
         )
@@ -313,9 +314,7 @@ async def test_form_keeps_credentials_after_an_error(hass):
         mock_api = mock_api_cls.return_value
         mock_api.get_devices = AsyncMock(side_effect=TrimlightApiError("fail"))
 
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_cloud(hass)
         # The first form is empty; nothing has been typed yet.
         assert _suggested(result) == {}
 
@@ -354,9 +353,7 @@ async def test_user_step_strips_pasted_whitespace(hass):
         mock_api = mock_api_cls.return_value
         mock_api.get_devices = AsyncMock(return_value=MOCK_DEVICE_LIST)
 
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_cloud(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             user_input={
@@ -440,9 +437,7 @@ async def test_unknown_validation_error_is_logged(hass, caplog):
         mock_api = mock_api_cls.return_value
         mock_api.get_devices = AsyncMock(side_effect=RuntimeError("boom"))
 
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_USER}
-        )
+        result = await _start_cloud(hass)
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], user_input=VALID_INPUT
         )

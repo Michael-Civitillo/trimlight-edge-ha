@@ -18,8 +18,10 @@ from .const import (
     API_UNPARSEABLE_DEVICE_DATA_CODE,
     DOMAIN,
     HA_COLOR_EFFECT_NAME,
+    LOCAL_SILENT_POLLS_TOLERATED,
     UPDATE_INTERVAL,
 )
+from .local import TrimlightLocalApi, TrimlightLocalNoAnswerError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -41,8 +43,13 @@ class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     fwVersionName) and the detail-level fields (effects, currentEffect, etc.).
     """
 
+    api: TrimlightApi | TrimlightLocalApi
+
     def __init__(
-        self, hass: HomeAssistant, entry: ConfigEntry, api: TrimlightApi
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        api: TrimlightApi | TrimlightLocalApi,
     ) -> None:
         super().__init__(
             hass,
@@ -249,3 +256,61 @@ class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._detail_failures &= listed
 
         return result
+
+
+class TrimlightLocalCoordinator(TrimlightCoordinator):
+    """Polls one controller directly over the local network.
+
+    ``coordinator.data`` has the same shape as the cloud coordinator's, a
+    dict keyed by device id holding that device's detail, so the light entity
+    reads either the same way. Here it holds the one controller.
+    """
+
+    api: TrimlightLocalApi
+
+    def __init__(
+        self, hass: HomeAssistant, entry: ConfigEntry, api: TrimlightLocalApi
+    ) -> None:
+        super().__init__(hass, entry, api)
+        # Polls in a row in which the controller connected but did not answer.
+        self._silent_polls = 0
+
+    async def async_shutdown(self) -> None:
+        """Close a connection left open after the last command."""
+        await self.api.async_close()
+        await super().async_shutdown()
+
+    async def _async_update_data(self) -> dict[str, Any]:
+        """Read the controller's state.
+
+        A controller that cannot be reached fails the update, which shows the
+        light as unavailable. One that connects but stays silent is most
+        likely serving the Trimlight app on someone's phone, so for a few
+        polls the last known state is kept, flagged stale, rather than the
+        light dropping out whenever the app is opened.
+        """
+        device_id = self.api.device_id
+        try:
+            detail = await self.api.get_device(device_id)
+        except TrimlightLocalNoAnswerError as err:
+            previous = (self.data or {}).get(device_id)
+            self._silent_polls += 1
+            if previous is None or self._silent_polls > LOCAL_SILENT_POLLS_TOLERATED:
+                raise UpdateFailed(str(err)) from err
+            _LOGGER.debug(
+                "Keeping the last known state of %s (silent poll %d of %d"
+                " tolerated): %s",
+                device_id,
+                self._silent_polls,
+                LOCAL_SILENT_POLLS_TOLERATED,
+                err,
+            )
+            return {device_id: {**previous, "_detail_stale": True}}
+        except TrimlightApiError as err:
+            raise UpdateFailed(str(err)) from err
+
+        self._silent_polls = 0
+        # When the state was read, as time.monotonic(); the light entity uses
+        # it to judge how old the effects list is.
+        detail["_fetched_at"] = time.monotonic()
+        return {device_id: detail}

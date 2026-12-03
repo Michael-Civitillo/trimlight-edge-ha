@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Local control. A controller can now be set up over your local network, with no Trimlight account, no API credentials and no internet connection. Choose **Local network** when adding the integration, then pick the controller from the list of those found, or type its IP address. The light does everything the cloud-connected one does: on/off, effects, the colour picker and brightness, and it follows changes made in the Trimlight app or by a timer on the next poll. Existing cloud entries keep working unchanged
+- A controller's address can be changed with **Reconfigure** on its entry. Adding a controller again under a new address updates the existing entry instead of creating a second one
+
+### Changed
+- Adding the integration now starts by asking how to connect: **Local network** or **Trimlight cloud**. The cloud option leads to the same Client ID and Client Secret form as before
+
+### Notes
+- The local protocol is not published by Trimlight. This follows the protocol notes from the [ha-trimlight-local](https://github.com/ayomomor/ha-trimlight-local) project
+- A controller answers one app at a time. While the Trimlight app is open on a phone, a locally connected light keeps its last known state for about two minutes and then shows as unavailable until the app is closed
+- Each poll passes the current time to the controller, as the Trimlight app does when it connects, so a controller set to automatic time follows Home Assistant's clock
+
 ## [1.4.0] - 2026-11-27
 
 ### Fixed

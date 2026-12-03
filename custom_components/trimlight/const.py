@@ -5,6 +5,31 @@ DOMAIN = "trimlight"
 CONF_CLIENT_ID = "client_id"
 CONF_CLIENT_SECRET = "client_secret"
 
+# How a config entry reaches its lights. Entries made before local control
+# existed carry no such key and are cloud entries.
+CONF_CONNECTION = "connection"
+CONNECTION_CLOUD = "cloud"
+CONNECTION_LOCAL = "local"
+# A local entry's controller: its address, and the code it identifies itself
+# with in discovery. The code is absent when the controller could not be asked
+# for it, in which case the entry is known by its address alone.
+CONF_HOST = "host"
+CONF_DEVICE_CODE = "device_code"
+CONF_NAME = "name"
+
+# How many polls in a row a local controller may connect but stay silent
+# before its light is shown as unavailable. A controller serves one app at a
+# time, so it goes silent whenever the Trimlight app is open on a phone; the
+# light keeps its last known state for that long instead of dropping out
+# every time someone opens the app.
+LOCAL_SILENT_POLLS_TOLERATED = 4
+
+# ``TrimlightApiError.code`` values for a local controller that was reached
+# and read, but cannot do what was asked. Negative so they can never be taken
+# for one of the cloud's result codes.
+LOCAL_ERROR_NO_SUCH_EFFECT = -1
+LOCAL_ERROR_LIBRARY_FULL = -2
+
 API_BASE_URL = "https://trimlight.ledhue.com/trimlight"
 
 # Where users apply for the Client ID and Client Secret this integration
