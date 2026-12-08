@@ -2116,7 +2116,7 @@ def analyse(trials, meta):
         r, a, b = flips[0]
         v_obs = verdict("polling", "Reading the controller's state disturbs it", "SUPPORTED",
                         "%s: %s came on when read back within seconds, %s when left alone for"
-                        " 90 s." % (r, _frac(a), _frac(b)))
+                        " %d s." % (r, _frac(a), _frac(b), OBS_QUIET[0]))
     elif poll_mid["n"] and plain["grade"] == "PASS" and poll_mid["grade"] == "FAIL":
         v_obs = verdict("polling", "Reading the controller's state disturbs it", "SUPPORTED",
                         "A poll between the power-on and the select: %s came on, against %s"
@@ -2124,7 +2124,8 @@ def analyse(trials, meta):
     elif watched_vs_quiet and all(a["grade"] == b["grade"] for _, a, b in watched_vs_quiet):
         v_obs = verdict("polling", "Reading the controller's state disturbs it", "REFUTED",
                         "Same outcome whether it was read back within seconds or left alone for"
-                        " 90 s (%s)." % ", ".join(r for r, _, _ in watched_vs_quiet))
+                        " %d s (%s)." % (OBS_QUIET[0],
+                                         ", ".join(r for r, _, _ in watched_vs_quiet)))
     else:
         v_obs = verdict("polling", "Reading the controller's state disturbs it", "UNCLEAR",
                         "Not tested yet." if not watched_vs_quiet else "Mixed results.")
@@ -2546,7 +2547,7 @@ def analyse(trials, meta):
             causes += 1
             hush = tally(sel("on_view_same", quiet=True) + sel("on_save_view", quiet=True))
             bullets.append("Cause: reading the controller's state within seconds of a command"
-                           " undoes the command. Left alone for 90 s, Home Assistant's own"
+                           " undoes the command. Left alone for 100 s, Home Assistant's own"
                            " turn-on commands worked (%s came on). Home Assistant polls every"
                            " 30 s, so a poll landing right after a turn-on kills it."
                            % _frac(hush))
@@ -2780,7 +2781,7 @@ def _recipe_cell(row):
     if row["gap"] != SPACING and len(RECIPES[row["recipe"]].steps) > 1:
         text += " [%g s between commands]" % row["gap"]
     if row["quiet"]:
-        text += " [not read back for 90 s]"
+        text += " [not read back for %d s]" % OBS_QUIET[0]
     return "`%s` %s" % (row["recipe"], _md(text))
 
 
@@ -3002,6 +3003,10 @@ def write_report(run_dir, result):
                 " script with `--cleanup`." % name)
         for name in left.get("brightness_not_restored") or []:
             add("- Brightness **not restored** for: %s." % _md(name))
+        if meta.get("rewrote"):
+            add("- '%s' was re-saved through the API, unchanged, for the last experiment. If it"
+                " no longer comes back by itself after a power-on, open it in the Trimlight app"
+                " and save it there again." % _md(meta["rewrote"]))
         add("")
     add("## Files")
     add("")
