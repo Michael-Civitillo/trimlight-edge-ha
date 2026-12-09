@@ -60,7 +60,7 @@ import zipfile
 import zlib
 from datetime import datetime, timedelta, timezone
 
-VERSION = "1.1"
+VERSION = "1.2"
 
 # TRIMLIGHT_LAB_API and TRIMLIGHT_LAB_SPEED exist for testing this script
 # against a stand-in for the cloud; neither is of use on a real controller.
@@ -1910,13 +1910,18 @@ class Lab:
                      and e.get("id") is not None]
         on = bool(rd.get("on"))
         at_target = target is not None and rd.get("eff_id") == target.get("id")
+        wanted = original.get("switch")
+        wanted = SWITCH_OFF if wanted is None else wanted
         woke = False
         if not on and target is not None and (
-                self.state["restore"] or leftovers or not at_target):
+                self.state["restore"] or leftovers or not at_target
+                or wanted == SWITCH_MANUAL):
             # A controller that is on did everything it was sent, so that is
             # where the changes are made. It gets there by the route every
-            # trial of the run started from.
-            say("  (the lights come on for a minute or two while this is done)")
+            # trial of the run started from. One that was found on is brought
+            # back on in any case.
+            say("  (the lights come on%s)" % (
+                "" if wanted == SWITCH_MANUAL else " for a minute or two while this is done"))
             woke = True
             on = at_target = self.ensure_showing(target, {})
         repaint = False
@@ -1946,8 +1951,6 @@ class Lab:
             self._put_back(
                 lambda effect=effect: self.cloud.delete(effect["id"]),
                 lambda effect=effect: all(e.get("id") != effect["id"] for e in self.effects))
-        wanted = original.get("switch")
-        wanted = SWITCH_OFF if wanted is None else wanted
         if wanted in (SWITCH_OFF, SWITCH_TIMER) and (woke or not as_found):
             for attempt in (1, 2):
                 if attempt == 2:
@@ -3636,6 +3639,100 @@ def selftest_cleanup():
     return failures
 
 
+def selftest_found_on():
+    """Check that a controller found on is left on when a run stops early.
+
+    Stopped before anything was created or changed, with the lights switched
+    off by the opening checks: there is nothing to put back but the switch.
+    """
+    import tempfile
+
+    run_dir = tempfile.mkdtemp(prefix="trimlight-selftest-")
+    OUT.quiet = True
+    wrong = {}
+    try:
+        clock = VirtualClock()
+        tz = timezone(timedelta(hours=-6))
+        journal = Journal(run_dir, clock, tz)
+        controller = SimController(clock, "measured")
+        cloud = Cloud(SimTransport(controller, clock), clock, journal, tz)
+        lab = Lab(cloud, clock, journal, NoHuman(),
+                  {"depth": "quick", "seed": 1, "attended": False, "rewrite_ok": False})
+        lab.pick_device()
+        lab.preflight()
+        lab.state["original"]["switch"] = SWITCH_MANUAL
+        if controller.switch:
+            cloud.switch(SWITCH_OFF)
+            clock.sleep(30)
+        lab.read()
+        lab.cleanup()
+        if controller.switch != 1 or lab.state["left"]["switch"] != 1:
+            wrong["switch"] = (1, controller.switch, lab.state["left"]["switch"])
+        if [e["name"] for e in controller.effects if e["name"] in LAB_NAMES]:
+            wrong["lab effects"] = "created by the clean-up"
+    finally:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        OUT.quiet = False
+    say("%-31s %s" % ("clean-up, found on", "ok" if not wrong else "WRONG: %s" % wrong))
+    return int(bool(wrong))
+
+
+def selftest_records():
+    """Check that a --cleanup call does not pass for part of the run it tidies."""
+    import tempfile
+
+    now = 1796666400.0
+    tz = timezone(timedelta(hours=-6))
+
+    def at(seconds_ago, **event):
+        event["t"] = datetime.fromtimestamp(now - seconds_ago, tz).isoformat(
+            timespec="milliseconds")
+        return jdump(event)
+
+    hour = 3600
+    cases = (
+        # title, the events on record, events of the run itself, ended long ago
+        ("a run just over",
+         [at(8 * hour, k="start", argv=[]), at(120, k="api")], 2, False),
+        ("a run of yesterday",
+         [at(30 * hour, k="start", argv=[]), at(22 * hour, k="api")], 2, True),
+        ("tidied a minute ago",
+         [at(30 * hour, k="start", argv=[]), at(22 * hour, k="api"),
+          at(90, k="start", argv=["--cleanup", "run"]), at(60, k="api"), at(50, k="api")],
+         2, True),
+        ("tidied twice, said in short",
+         [at(30 * hour, k="start", argv=["--quick"]), at(22 * hour, k="api"),
+          at(900, k="start", argv=["--clean=run"]), at(880, k="api"),
+          at(90, k="start", mode="cleanup", argv=[]), at(60, k="api")],
+         2, True),
+        ("resumed after a tidy",
+         [at(30 * hour, k="start", argv=[]), at(22 * hour, k="api"),
+          at(2 * hour, k="start", argv=["--cleanup", "run"]), at(2 * hour - 9, k="api"),
+          at(600, k="start", mode="resume", argv=["--resume", "run"]), at(300, k="api"),
+          "{torn"],
+         4, False),
+        ("another option that begins alike",
+         [at(30 * hour, k="start", argv=["--client-id", "x"]), at(60, k="api")], 2, False),
+    )
+    failures = 0
+    for title, lines, own, long_ago in cases:
+        run_dir = tempfile.mkdtemp(prefix="trimlight-selftest-")
+        wrong = {}
+        try:
+            with open(os.path.join(run_dir, "events.jsonl"), "w", encoding="utf-8") as handle:
+                handle.write("\n".join(lines) + "\n")
+            seen = len(list(run_events(run_dir)))
+            if seen != own:
+                wrong["events of the run"] = (own, seen)
+            if ended_long_ago(run_dir, now) != long_ago:
+                wrong["ended long ago"] = long_ago
+        finally:
+            shutil.rmtree(run_dir, ignore_errors=True)
+        say("%-31s %s" % ("records, " + title, "ok" if not wrong else "WRONG: %s" % wrong))
+        failures += bool(wrong)
+    return failures
+
+
 def selftest(keep=None):
     """Run every simulated fault and check the diagnosis. Returns failure count."""
     import tempfile
@@ -3684,6 +3781,8 @@ def selftest(keep=None):
             failures += bool(wrong)
     OUT.quiet = False
     failures += selftest_cleanup()
+    failures += selftest_found_on()
+    failures += selftest_records()
     say("selftest: %s" % ("all diagnoses correct" if not failures else "%d wrong" % failures))
     return failures
 
@@ -3797,6 +3896,64 @@ def load_trials(run_dir):
     return trials
 
 
+def only_tidied(event):
+    """Whether a "start" event is that of a --cleanup call."""
+    if "mode" in event:
+        return event["mode"] == "cleanup"
+    for arg in event.get("argv") or []:
+        flag = str(arg).split("=", 1)[0]
+        # argparse takes any unambiguous beginning of the option's name.
+        if len(flag) > len("--cl") and "--cleanup".startswith(flag):
+            return True
+    return False
+
+
+def run_events(run_dir):
+    """The events of a run itself, oldest first.
+
+    A --cleanup call on the folder writes to the same file, later, and is
+    left out: it is no part of the run, and must not make the run look longer
+    or more recent than it was.
+    """
+    tidying = False
+    try:
+        with open(os.path.join(run_dir, "events.jsonl"), encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                if event.get("k") == "start":
+                    tidying = only_tidied(event)
+                if not tidying:
+                    yield event
+    except OSError:
+        return
+
+
+def ended_long_ago(run_dir, now=None):
+    """Whether a run last did anything more than half an hour ago.
+
+    By the run's own records. The time the file was last written will not
+    do: every --cleanup call writes to it, so a second one, minutes after
+    the first, would take the run for one that has only just ended.
+    """
+    last = None
+    for event in run_events(run_dir):
+        try:
+            last = datetime.fromisoformat(event["t"]).timestamp()
+        except (KeyError, TypeError, ValueError):
+            continue
+    if last is None:
+        try:
+            last = os.path.getmtime(os.path.join(run_dir, "events.jsonl"))
+        except OSError:
+            return True
+    return (time.time() if now is None else now) - last > 30 * 60
+
+
 def report_only(run_dir):
     """Write a run's report again from its records. Nothing is sent anywhere."""
     run_dir = os.path.abspath(run_dir)
@@ -3808,23 +3965,13 @@ def report_only(run_dir):
                     % run_dir) from None
     trials = load_trials(run_dir)
     effects, calls, unparseable, last = [], 0, 0, None
-    try:
-        with open(os.path.join(run_dir, "events.jsonl"), encoding="utf-8") as handle:
-            for line in handle:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(event, dict):
-                    continue
-                last = event.get("t") or last
-                if event.get("k") == "api":
-                    calls += 1
-                    unparseable += event.get("code") == UNPARSEABLE_CODE
-                elif event.get("k") == "effects" and isinstance(event.get("effects"), list):
-                    effects = event["effects"]
-    except OSError:
-        pass
+    for event in run_events(run_dir):
+        last = event.get("t") or last
+        if event.get("k") == "api":
+            calls += 1
+            unparseable += event.get("code") == UNPARSEABLE_CODE
+        elif event.get("k") == "effects" and isinstance(event.get("effects"), list):
+            effects = event["effects"]
     snapshot = {}
     try:
         with open(os.path.join(run_dir, "snapshot_before.json"), encoding="utf-8") as handle:
@@ -3929,16 +4076,13 @@ def real_run(args):
             raise Abort("%s has no state.json: it is not a run folder of this script."
                         % run_dir) from None
         trials = load_trials(run_dir)
-        try:
-            written = os.path.getmtime(os.path.join(run_dir, "events.jsonl"))
-            long_ago = time.time() - written > 30 * 60
-        except OSError:
-            long_ago = True
+        long_ago = ended_long_ago(run_dir)
     else:
         run_dir = make_run_dir(args.out, datetime.now().astimezone())
     OUT.attach(os.path.join(run_dir, "console.log"))
     journal = Journal(run_dir, clock, tz)
     journal.event("start", version=VERSION, argv=[a for a in sys.argv[1:] if "secret" not in a],
+                  mode="cleanup" if args.cleanup else "resume" if args.resume else "run",
                   python=sys.version.split()[0], platform=sys.platform, tz=tz_text,
                   inside_ha=bool(ha_dir))
     human = TerminalHuman() if interactive else NoHuman()
@@ -4104,12 +4248,13 @@ def main(argv=None):
                         help="include the experiment that re-saves one of your own effects")
     parser.add_argument("--detach", action="store_true",
                         help="after the questions, keep running in the background")
-    parser.add_argument("--resume", metavar="DIR", help="continue an interrupted run")
-    parser.add_argument("--cleanup", metavar="DIR",
-                        help="only undo what a run left on the controller")
-    parser.add_argument("--report", metavar="DIR",
-                        help="write a run's report again from its records; nothing is sent"
-                             " to the controller, and no credentials are needed")
+    earlier = parser.add_mutually_exclusive_group()
+    earlier.add_argument("--resume", metavar="DIR", help="continue an interrupted run")
+    earlier.add_argument("--cleanup", metavar="DIR",
+                         help="only undo what a run left on the controller")
+    earlier.add_argument("--report", metavar="DIR",
+                         help="write a run's report again from its records; nothing is sent"
+                              " to the controller, and no credentials are needed")
     parser.add_argument("--seed", type=int, default=20261207, help=argparse.SUPPRESS)
     parser.add_argument("--simulate", choices=sorted(SIM_MODELS), help=argparse.SUPPRESS)
     parser.add_argument("--selftest", action="store_true",
