@@ -1149,3 +1149,107 @@ async def test_unknown_effect_is_refused_without_sending_anything(hass):
             await house.clock.until(house.call("turn_on", **{ATTR_EFFECT: "EASTER"}))
         assert controller.acted == controller.ignored == []
         assert house.state.state == STATE_OFF
+
+
+@pytest.mark.parametrize("after", [0.5, 3.0, 8.0, 12.0])
+async def test_turning_off_is_not_followed_by_a_second_try(hass, caplog, after):
+    """Switched off while a second try is on its way, the light stays off.
+
+    The second try waits to get clear of the poll that brought the report,
+    and then lights the strip. A turn-off that arrives meanwhile used to
+    wait behind it: the strip came on, and went off seven seconds later. Now
+    a second try that has not sent anything yet sends nothing, and one that
+    has is followed by the turn-off as soon as the controller will take it.
+    """
+    controller = _Controller()
+    async with _house(hass, controller) as house:
+        await house.switch_off_and_leave_it()
+        await house.to_the_poll_and(15.0)
+        controller.asked_to_report(house.clock.now - 0.31, house.clock.now)
+        await house.clock.until(house.call("turn_on", **{ATTR_EFFECT: "NEW YEAR"}))
+        assert not controller.lit  # Missed, and Home Assistant cannot know.
+        for _ in range(4 * 3 * UPDATE_INTERVAL):
+            if _retries(caplog):
+                break
+            await house.clock.run(0.25)
+        assert _retries(caplog) == 1
+
+        await house.clock.run(after)
+        sent_already = controller.lit
+        controller.watch()
+        turning_off = house.call("turn_off")
+        lit_for = 0.0
+        for _ in range(4 * 2 * UPDATE_INTERVAL):
+            await house.clock.run(0.25)
+            lit_for += 0.25 * controller.lit
+        turning_off.result()
+
+        where = f"{after} s after the second try began: {controller.story()}"
+        assert not controller.lit, where
+        assert house.state.state == STATE_OFF, where
+        assert _retries(caplog) == 1, where
+        if sent_already:
+            # Lit by then: off as soon as the controller takes a command.
+            assert lit_for <= DEAF_FOR + 2.5, where
+        else:
+            assert lit_for == 0.0, where
+            assert "view 1" not in controller.acted, where
+
+
+@pytest.mark.parametrize("gap", [0.5, 12.0])
+async def test_turn_off_sent_to_a_light_that_is_off_does_not_cost_the_turn_on(
+    hass, caplog, gap
+):
+    """Off (already), then on: the strip shows what the turn-on asked for.
+
+    A script that switches everything off before setting a scene does this.
+    The controller ignores the first command it gets after a request to
+    report, whichever it is, so here that is the turn-off and not the
+    power-on behind it. The power-on is then acted on, and what follows it
+    within five seconds is not: an effect asked for on its own was lost, and
+    the strip came on with the one before. No turn-off was sent first in the
+    run this controller is modelled on, so this is what its rules imply, not
+    something it was seen to do.
+
+    Every kind of turn-on, at every point of the poll cycle.
+    """
+    turn_ons = (
+        ({}, (None, None, None)),
+        ({ATTR_EFFECT: "VALENTINE'S DAY"}, (2, None, None)),
+        ({ATTR_EFFECT: "NEW YEAR"}, (1, None, None)),
+        ({ATTR_EFFECT: "VALENTINE'S DAY", ATTR_BRIGHTNESS: 200}, (2, 200, None)),
+        ({ATTR_BRIGHTNESS: 120}, (None, 120, None)),
+        ({ATTR_HS_COLOR: RED}, (None, None, 0xFF0000)),
+    )
+    controller = _Controller()
+    async with _house(hass, controller) as house:
+        for point in _EVERY_POINT_OF_THE_CYCLE:
+            for data, (effect, brightness, colour) in turn_ons:
+                await house.switch_off_and_leave_it()
+                await house.to_the_poll_and(point)
+                controller.watch()
+                # With nothing said about it, what the strip last showed.
+                named = ATTR_EFFECT in data or ATTR_HS_COLOR in data
+                want = effect if named else controller.showing
+                await house.clock.until(house.call("turn_off"))
+                await house.clock.run(gap)
+                asked = house.clock.now
+                await house.clock.until(house.call("turn_on", **data))
+                took = house.clock.now - asked
+                await house.clock.run(2 * UPDATE_INTERVAL + 10)
+
+                where = (
+                    f"{data} {gap} s after a turn-off {point} s into the poll"
+                    f" cycle: {controller.story()}"
+                )
+                assert controller.lit, where
+                if want is not None:
+                    assert controller.showing == want, where
+                if brightness is not None:
+                    assert controller.pattern["brightness"] == brightness, where
+                if colour is not None:
+                    assert controller.pattern["pixels"][0]["color"] == colour, where
+                assert controller.untried == [], where
+                assert _retries(caplog) == 0, where
+                assert house.state.state == STATE_ON, where
+                assert took < 20, where

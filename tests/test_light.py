@@ -4070,3 +4070,281 @@ async def test_second_try_is_dropped_when_the_integration_is_unloaded(
     await hass.async_block_till_done(wait_background_tasks=True)
 
     assert [step for step in pauses if step[0] != "poll"] == []
+
+
+async def test_turning_off_stops_a_second_try_still_waiting_its_turn(
+    hass, mock_api, pauses, clock
+):
+    """Off means off: a second try that has not gone out yet is not sent first.
+
+    Left to run, it lit the strip, and the turn-off then had to wait behind
+    it for the controller to come on: lights on for seconds after they were
+    switched off.
+    """
+    coordinator = await _setup_integration(
+        hass, mock_api, coordinator_data=_off(),
+        entry_id="test_entry_off_stops", unique_id="test_client_id_off_stops",
+    )
+    _note_commands(mock_api, pauses)
+    await _turn_on(hass)
+    clock.now += _CONFIRM_AFTER
+    pauses.clear()
+
+    entity = _entity(hass)
+    await entity._command_lock.acquire()  # Keeps the second try waiting.
+    mock_api.get_device.return_value = {**MOCK_DEVICE_DETAIL, "switchState": 0}
+    await coordinator.async_refresh()  # The report: off. A second try queues up.
+    assert entity._retry_task is not None and not entity._retry_task.done()
+    turning_off = asyncio.ensure_future(_turn_off(hass))  # Behind it in the queue.
+    for _ in range(20):
+        await asyncio.sleep(0)
+    entity._command_lock.release()
+    await turning_off
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert [step for step in pauses if step[0] != "poll"] == ["off"]
+    assert hass.states.get(_entity_id()).state == STATE_OFF
+
+
+async def test_poll_during_a_slow_command_does_not_undo_what_it_wrote(
+    hass, mock_api, pauses, clock
+):
+    """A command that outlasts the cooldown is not shown as it was before it.
+
+    With the cloud timing out and being tried again, a turn-on can take
+    longer than the minute its optimistic state is held for. A poll then
+    wrote "off" back into the entity, and the stamp taken when the command
+    ended held that for a minute more, over a strip that was lit.
+    """
+    coordinator = await _setup_integration(
+        hass, mock_api, coordinator_data=_off(),
+        entry_id="test_entry_slow", unique_id="test_client_id_slow",
+    )
+    answered = asyncio.Event()
+
+    async def slow_view(device_id, effect_id):
+        await answered.wait()
+
+    mock_api.view_effect.side_effect = slow_view
+    turning_on = asyncio.ensure_future(_turn_on(hass, **{ATTR_EFFECT: "NEW YEAR"}))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert hass.states.get(_entity_id()).state == STATE_ON
+
+    # Longer than the cooldown, and than the poll is kept away for.
+    clock.now += max(_COMMAND_COOLDOWN, _QUIET_LIMIT) + 5.0
+    mock_api.get_devices.reset_mock()
+    mock_api.get_device.return_value = {**MOCK_DEVICE_DETAIL, "switchState": 0}
+    await coordinator.async_refresh()
+    mock_api.get_devices.assert_awaited_once()  # A real poll, not a skipped one.
+    assert hass.states.get(_entity_id()).state == STATE_ON
+
+    answered.set()
+    await turning_on
+    state = hass.states.get(_entity_id())
+    assert state.state == STATE_ON
+    assert state.attributes.get(ATTR_EFFECT) == "NEW YEAR"
+
+
+async def test_colour_from_off_does_not_depend_on_the_effect_it_wakes_with(
+    hass, mock_api, pauses, clock
+):
+    """A colour is still set when the effect shown first is refused.
+
+    That effect is Home Assistant's own choice, to bring the strip on with.
+    Deleted in the Trimlight app since the last poll, the cloud refuses it,
+    and the turn-on used to fail there although the colour does not need it.
+    It carries on as it does when there is nothing to show first.
+    """
+    await _setup_integration(
+        hass, mock_api, coordinator_data=_off(),
+        entry_id="test_entry_wake_refused", unique_id="test_client_id_wake_refused",
+    )
+    _note_commands(mock_api, pauses)
+
+    async def view_effect(device_id, effect_id):
+        if effect_id == 1:
+            raise TrimlightApiError(
+                "API error 12005: The effect does not exist", code=12005
+            )
+        pauses.append(("view", effect_id))
+
+    mock_api.view_effect.side_effect = view_effect
+    await _turn_on(hass, **{ATTR_HS_COLOR: (0.0, 100.0)})
+
+    assert pauses == [
+        "on", ("save", -1, 255),
+        ("light", _WAKE_SETTLE),
+        ("view", 99),
+    ]
+    state = hass.states.get(_entity_id())
+    assert state.state == STATE_ON
+    assert state.attributes.get(ATTR_EFFECT) == HA_COLOR_EFFECT_NAME
+    assert state.attributes.get(ATTR_HS_COLOR) == (0.0, 100.0)
+
+
+async def test_colour_from_off_fails_when_the_cloud_does_not_answer(
+    hass, mock_api, pauses, clock
+):
+    """No answer is not a refusal: there is no telling what the controller got."""
+    await _setup_integration(
+        hass, mock_api, coordinator_data=_off(),
+        entry_id="test_entry_wake_lost", unique_id="test_client_id_wake_lost",
+    )
+    _note_commands(mock_api, pauses)
+    mock_api.view_effect.side_effect = TrimlightApiError("Request timed out")
+
+    with pytest.raises(HomeAssistantError):
+        await _turn_on(hass, **{ATTR_HS_COLOR: (0.0, 100.0)})
+
+    assert pauses == ["on"]
+    mock_api.save_effect.assert_not_awaited()
+
+
+async def test_second_try_that_cannot_be_sent_is_not_tried_again(
+    hass, mock_api, pauses, clock, caplog
+):
+    """A second try refused before anything is sent is the only one there is.
+
+    Its effect deleted in the Trimlight app meanwhile, say. The turn-on it
+    was a second try at stayed on record, so the next report of "off" logged
+    and queued the same refused try once more.
+    """
+    coordinator = await _setup_integration(
+        hass, mock_api, coordinator_data=_off(),
+        entry_id="test_entry_again_gone", unique_id="test_client_id_again_gone",
+    )
+    _note_commands(mock_api, pauses)
+    await _turn_on(hass, **{ATTR_EFFECT: "NEW YEAR"})
+    pauses.clear()
+    left = [e for e in MOCK_DEVICE_DETAIL["effects"] if e["name"] != "NEW YEAR"]
+
+    clock.now += _CONFIRM_AFTER
+    await _poll(hass, coordinator, mock_api, switch_state=0, effects=left)
+    assert caplog.text.count("Sending the turn-on again") == 1
+    assert "The second try at turning on" in caplog.text
+
+    clock.now += UPDATE_INTERVAL - SHADOW_SETTLE  # Still within the cooldown.
+    await _poll(hass, coordinator, mock_api, switch_state=0, effects=left)
+    assert caplog.text.count("Sending the turn-on again") == 1
+    assert [step for step in pauses if step[0] != "poll"] == []
+    assert _entity(hass)._unconfirmed is None
+
+
+async def test_call_cancelled_while_it_waits_leaves_the_wait_to_the_next(
+    hass, mock_api, pauses, clock
+):
+    """The time a controller needs to come on is not forgotten with the call.
+
+    An automation that is restarted cancels the call it was waiting on. That
+    call had already taken the wait off the record, so the next command went
+    out at once, to a controller that was still dropping what it was sent.
+    """
+    await _setup_integration(
+        hass, mock_api, coordinator_data=_off(),
+        entry_id="test_entry_cancelled", unique_id="test_client_id_cancelled",
+    )
+    _note_commands(mock_api, pauses)
+    await _turn_on(hass)
+    pauses.clear()
+    clock.now += 2.0
+
+    async def never_over(seconds):
+        pauses.append(("light", seconds))
+        await asyncio.Event().wait()
+
+    with patch("custom_components.trimlight.light._pause", never_over):
+        waiting = asyncio.ensure_future(_turn_on(hass, **{ATTR_BRIGHTNESS: 100}))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert pauses == [("light", _WAKE_SETTLE - 2.0)]
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+
+    pauses.clear()
+    clock.now += 1.0
+    await _turn_off(hass)
+    assert pauses == [("light", _WAKE_SETTLE - 3.0), "off"]
+
+
+async def test_effect_after_a_turn_off_sent_to_a_light_that_was_off_is_sent_twice(
+    hass, mock_api, pauses, clock
+):
+    """A turn-off to a controller that is off must not cost the effect.
+
+    A controller that is off does nothing with the first command it gets
+    after a request to report. Home Assistant counts on that being its
+    power-on. A turn-off sent to a light that is off already takes that place
+    instead, so the power-on is acted on, the strip comes on with what it
+    last showed, and the effect command falls where the controller takes
+    nothing. The effect is therefore sent again once the controller has come
+    on, the way it goes out with a brightness.
+    """
+    coordinator = await _setup_integration(
+        hass, mock_api, coordinator_data=_off(),
+        entry_id="test_entry_off_twice", unique_id="test_client_id_off_twice",
+    )
+    await _poll(hass, coordinator, mock_api, switch_state=0)
+    clock.now += _REPORT_CLEARANCE + 3.0
+    pauses.clear()
+    _note_commands(mock_api, pauses)
+
+    await _turn_off(hass)
+    clock.now += 1.0
+    await _turn_on(hass, **{ATTR_EFFECT: "INDEPENDENCE DAY"})
+    assert pauses == [
+        "off",
+        "on", ("view", 2),
+        ("light", _WAKE_SETTLE),
+        "on", ("view", 2),
+    ]
+
+    # Once that has gone out, things are as usual again.
+    await _turn_off(hass)
+    clock.now += UPDATE_INTERVAL
+    await _poll(hass, coordinator, mock_api, switch_state=0)
+    clock.now += _REPORT_CLEARANCE + 3.0
+    pauses.clear()
+    await _turn_on(hass, **{ATTR_EFFECT: "INDEPENDENCE DAY"})
+    assert pauses == ["on", ("view", 2)]
+
+
+async def test_request_to_report_after_such_a_turn_off_starts_things_over(
+    hass, mock_api, pauses, clock
+):
+    """A poll since the turn-off, and the controller ignores the power-on again."""
+    coordinator = await _setup_integration(
+        hass, mock_api, coordinator_data=_off(),
+        entry_id="test_entry_off_polled", unique_id="test_client_id_off_polled",
+    )
+    await _poll(hass, coordinator, mock_api, switch_state=0)
+    clock.now += _REPORT_CLEARANCE + 3.0
+    _note_commands(mock_api, pauses)
+    await _turn_off(hass)
+
+    clock.now += UPDATE_INTERVAL
+    await _poll(hass, coordinator, mock_api, switch_state=0)
+    clock.now += _REPORT_CLEARANCE + 3.0
+    pauses.clear()
+    await _turn_on(hass, **{ATTR_EFFECT: "INDEPENDENCE DAY"})
+    assert pauses == ["on", ("view", 2)]
+
+
+async def test_turn_off_of_a_light_that_was_on_changes_nothing_about_the_next(
+    hass, mock_api, pauses, clock
+):
+    """A controller switched off from on takes everything: nothing is repeated."""
+    coordinator = await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_off_from_on", unique_id="test_client_id_off_from_on",
+    )
+    await _poll(hass, coordinator, mock_api, switch_state=1)
+    clock.now += _REPORT_CLEARANCE + 3.0
+    pauses.clear()
+    _note_commands(mock_api, pauses)
+
+    await _turn_off(hass)
+    clock.now += 1.0
+    await _turn_on(hass, **{ATTR_EFFECT: "INDEPENDENCE DAY"})
+    assert pauses == ["off", "on", ("view", 2)]
