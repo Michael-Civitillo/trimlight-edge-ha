@@ -13,7 +13,8 @@ trial is an exact, timed command sequence. Nothing but Python 3.9+ is needed.
     python3 trimlight_lab.py --deep          # the longest run (12 hours or more)
     python3 trimlight_lab.py --detach        # keep running after the terminal closes
     python3 trimlight_lab.py --resume DIR    # continue an interrupted run
-    python3 trimlight_lab.py --cleanup DIR   # only undo what an interrupted run left behind
+    python3 trimlight_lab.py --cleanup DIR   # only undo what a run left behind
+    python3 trimlight_lab.py --report DIR    # write a run's report again from its records
     python3 trimlight_lab.py --selftest      # check this script against simulated controllers
 
 Credentials are the Trimlight Client ID and Client Secret. Inside Home Assistant
@@ -27,6 +28,10 @@ Ctrl-C):
   * it creates up to three effects named "LAB ..." and deletes them again;
   * it changes the brightness of effects Home Assistant has already been
     saving (the effect being investigated and "HA Color"), then restores it.
+The cloud answers "success" to a command whether or not the controller carries
+it out, so each thing put back is checked in the controller's effect list and
+sent again when it is not there. Whatever could not be put back is named at
+the end, with the --cleanup command that finishes the job.
 
 Everything it sees goes into a new folder next to where it was started: a
 readable report.md, and a zip of the raw records to send back.
@@ -55,7 +60,7 @@ import zipfile
 import zlib
 from datetime import datetime, timedelta, timezone
 
-VERSION = "1.0"
+VERSION = "1.1"
 
 # TRIMLIGHT_LAB_API and TRIMLIGHT_LAB_SPEED exist for testing this script
 # against a stand-in for the cloud; neither is of use on a real controller.
@@ -88,6 +93,13 @@ MAX_PIXEL_ENTRIES = 30
 # Brightness values the save experiments alternate between. 230 is what the
 # automation under investigation asks for.
 BRIGHT_A, BRIGHT_B = 230, 205
+
+# Putting things back: how often a change is sent before giving up on it, how
+# long the controller is left alone after one, and how long the effect list is
+# given to show it. The list ran up to ten seconds behind a real controller.
+TIDY_TRIES = 3
+TIDY_GAP = 5.0
+TIDY_WAIT = 16.0
 
 OBS_FROM_OFF = (3, 8, 15, 30, 50, 75, 100)
 OBS_WHILE_ON = (3, 8, 15, 30, 45)
@@ -1839,14 +1851,75 @@ class Lab:
 
     # ----- putting things back -------------------------------------------- #
 
-    def cleanup(self):
+    def _put_back(self, send, done):
+        """Send one change and see it arrive in the controller's effect list.
+
+        The cloud answers success whether or not the controller carries a
+        command out. The first long run against a real controller left a lab
+        effect behind that way: two deletes sent 1.3 s apart, both answered
+        success, only the first carried out. So every change is checked
+        against the list, and sent again when it has not arrived there.
+        """
+        for attempt in range(TIDY_TRIES):
+            if attempt:
+                self.clock.sleep(TIDY_GAP)
+            send()
+            if self.wait_until(lambda rd: done(), timeout=TIDY_WAIT, every=TIDY_GAP,
+                               first_wait=TIDY_GAP) is not None:
+                return True
+        return False
+
+    def cleanup(self, as_found=False):
         """Restore brightness values, the last-shown effect and the switch state,
-        and delete the lab's effects. Every step is best-effort."""
+        and delete the lab's effects. Every change is checked, and sent again
+        when the controller did not take it.
+
+        ``as_found`` is for tidying up long after a run: the switch and the
+        effect are then left as they are now, not as that run first found them.
+        """
         say("\nPutting the controller back the way it was…")
         rd = self.read()
         if not rd["ok"]:
             self.clock.sleep(10)
             rd = self.read()
+        if not rd["ok"]:
+            # Nothing sent now could be checked, so nothing is sent.
+            self.state["left"] = {
+                "switch": None, "effect": None,
+                "lab_effects_left": [e.get("name") for e in self.effects
+                                     if e.get("name") in LAB_NAMES],
+                "brightness_not_restored": [i.get("name")
+                                            for i in self.state["restore"].values()],
+            }
+            self.save_state()
+            say("  ! The controller could not be read (%s), so nothing was changed. Run this"
+                " script again later with --cleanup %s" % (rd.get("err"), self.journal.dir))
+            return
+        original = self.state.get("original") or {}
+        if as_found:
+            original = {"switch": rd.get("switch"), "effect_id": rd.get("eff_id"),
+                        "effect_name": rd.get("eff_name")}
+        own = [e for e in self.effects if e.get("id") is not None
+               and e.get("name") not in LAB_NAMES]
+        target = next((e for e in own if e["id"] == original.get("effect_id")), None) \
+            or next((e for e in own if e.get("name") == original.get("effect_name")), None) \
+            or self.eff("F")
+        if target is not None and target.get("name") in LAB_NAMES:
+            target = own[0] if own else None
+        leftovers = [e for e in self.effects if e.get("name") in LAB_NAMES
+                     and e.get("id") is not None]
+        on = bool(rd.get("on"))
+        at_target = target is not None and rd.get("eff_id") == target.get("id")
+        woke = False
+        if not on and target is not None and (
+                self.state["restore"] or leftovers or not at_target):
+            # A controller that is on did everything it was sent, so that is
+            # where the changes are made. It gets there by the route every
+            # trial of the run started from.
+            say("  (the lights come on for a minute or two while this is done)")
+            woke = True
+            on = at_target = self.ensure_showing(target, {})
+        repaint = False
         for key, info in list(self.state["restore"].items()):
             effect = next((e for e in self.effects if str(e.get("id")) == key), None)
             if effect is None:
@@ -1854,34 +1927,35 @@ class Lab:
                 effect = named[0] if len(named) == 1 else None
             if effect is None or not isinstance(info.get("brightness"), int):
                 continue
-            if self.cloud.save(save_payload(effect, info["brightness"])).ok:
+            payload = save_payload(effect, info["brightness"])
+            if self._put_back(
+                    lambda payload=payload: self.cloud.save(payload),
+                    lambda payload=payload: any(
+                        e.get("id") == payload["id"]
+                        and e.get("brightness") == payload["brightness"]
+                        for e in self.effects)):
                 del self.state["restore"][key]
-            self.clock.sleep(1.0)
-        original = self.state.get("original") or {}
-        own = [e for e in self.effects if e.get("id") is not None
-               and e.get("name") not in LAB_NAMES]
-        target = next((e for e in own if e["id"] == original.get("effect_id")), None) \
-            or next((e for e in own if e.get("name") == original.get("effect_name")), None) \
-            or self.eff("F")
-        if target is not None:
-            # Leave the original effect as the last one shown, by the route
-            # that works: a change of effect while on.
-            if not rd.get("on"):
-                self.cloud.switch(SWITCH_MANUAL)
-                self.clock.sleep(3)
-            self.select_as_change(target, rd.get("eff_id"), 3.0)
-            self.clock.sleep(5)
-        if original.get("switch") == SWITCH_TIMER:
-            self.cloud.switch(SWITCH_TIMER)
-        elif original.get("switch") in (SWITCH_OFF, None):
-            self.cloud.switch(SWITCH_OFF)
-        self.clock.sleep(2)
-        self.read()
-        for effect in list(self.effects):
-            if effect.get("name") in LAB_NAMES and effect.get("id") is not None:
-                self.cloud.delete(effect["id"])
-                self.clock.sleep(1.0)
-        self.clock.sleep(2)
+                repaint = repaint or (target is not None and payload["id"] == target.get("id"))
+        if target is not None and on and (repaint or not at_target):
+            # Leave the original effect as the last one shown, repainted if
+            # its brightness was put back, by a change of effect.
+            self.select_as_change(target, target["id"] if at_target else rd.get("eff_id"), 3.0)
+            self.clock.sleep(TIDY_GAP)
+        for effect in [e for e in self.effects if e.get("name") in LAB_NAMES
+                       and e.get("id") is not None]:
+            self._put_back(
+                lambda effect=effect: self.cloud.delete(effect["id"]),
+                lambda effect=effect: all(e.get("id") != effect["id"] for e in self.effects))
+        wanted = original.get("switch")
+        wanted = SWITCH_OFF if wanted is None else wanted
+        if wanted in (SWITCH_OFF, SWITCH_TIMER) and (woke or not as_found):
+            for attempt in (1, 2):
+                if attempt == 2:
+                    self.clock.sleep(TIDY_GAP)
+                self.cloud.switch(wanted)
+                if self.wait_until(lambda r: r["switch"] == wanted, timeout=12.0,
+                                   every=TIDY_GAP, first_wait=2.0) is not None:
+                    break
         rd = self.read()
         self.state["left"] = {
             "switch": rd.get("switch"),
@@ -1900,6 +1974,8 @@ class Lab:
                 " --cleanup %s" % (
                     ", ".join(left["lab_effects_left"] + left["brightness_not_restored"]),
                     self.journal.dir))
+        else:
+            say("  Nothing of the lab's is left on it.")
 
     def meta(self):
         return {
@@ -2112,15 +2188,40 @@ def analyse(trials, meta):
     poll_mid = grade_of("on_poll_view")
     flips = [(r, a, b) for r, a, b in watched_vs_quiet
              if {a["grade"], b["grade"]} == {"PASS", "FAIL"}]
-    if flips:
+    mid_text = ""
+    if poll_mid["n"] and plain["grade"] == "PASS" and poll_mid["grade"] == "FAIL":
+        mid_text = ("A poll between the power-on and the select: %s came on, against %s"
+                    " without." % (_frac(poll_mid), _frac(plain)))
+    # A trial that is "left alone" differs from the others in two ways: the
+    # controller is not asked for its state while it is off, before the
+    # commands, and it is not read back within seconds after them. Where some
+    # turn-on works while being read back, the reading back is not what stops
+    # the others, and their results stand: Home Assistant polls a controller
+    # that is off just the same.
+    read_back_ok = [g for g in (control, plain, grades["double"], grades["bounce"])
+                    if g["grade"] == "PASS" and g["n"] >= 2]
+    poll_text = ""
+    if flips and not read_back_ok:
         r, a, b = flips[0]
         v_obs = verdict("polling", "Reading the controller's state disturbs it", "SUPPORTED",
                         "%s: %s came on when read back within seconds, %s when left alone for"
                         " %d s." % (r, _frac(a), _frac(b), OBS_QUIET[0]))
-    elif poll_mid["n"] and plain["grade"] == "PASS" and poll_mid["grade"] == "FAIL":
-        v_obs = verdict("polling", "Reading the controller's state disturbs it", "SUPPORTED",
-                        "A poll between the power-on and the select: %s came on, against %s"
-                        " without." % (_frac(poll_mid), _frac(plain)))
+    elif flips:
+        r, a, b = flips[0]
+        poll_text = ("%s: %s came on after the controller had been asked for its state while"
+                     " it was off, %s when it had been left alone since it was switched off.%s"
+                     % (r, _frac(a), _frac(b), " " + mid_text if mid_text else ""))
+        # One trial is a hint. Two that agree are a finding.
+        weight = sum(b["n"] for _, _, b in flips) + (poll_mid["n"] if mid_text else 0)
+        v_obs = verdict("polling", "Reading the controller's state disturbs it",
+                        "SUPPORTED" if weight >= 2 else "LIKELY",
+                        poll_text + " Being read back afterwards is not what does it: other"
+                        " turn-ons came on while read back within seconds (%s)."
+                        % _frac(read_back_ok[0]))
+    elif mid_text:
+        poll_text = mid_text
+        v_obs = verdict("polling", "Reading the controller's state disturbs it",
+                        "SUPPORTED" if poll_mid["n"] >= 2 else "LIKELY", mid_text)
     elif watched_vs_quiet and all(a["grade"] == b["grade"] for _, a, b in watched_vs_quiet):
         v_obs = verdict("polling", "Reading the controller's state disturbs it", "REFUTED",
                         "Same outcome whether it was read back within seconds or left alone for"
@@ -2129,7 +2230,7 @@ def analyse(trials, meta):
     else:
         v_obs = verdict("polling", "Reading the controller's state disturbs it", "UNCLEAR",
                         "Not tested yet." if not watched_vs_quiet else "Mixed results.")
-    flags["polluted"] = bool(flips) and v_obs == "SUPPORTED"
+    flags["polluted"] = bool(flips) and not read_back_ok and v_obs == "SUPPORTED"
     polluted = flags["polluted"]
 
     # --- does it depend on the effect? --------------------------------------
@@ -2543,7 +2644,7 @@ def analyse(trials, meta):
             bullets.append("Turning on with an effect and a brightness (power on, save, select)"
                            " fails the same way: %s came on." % _frac(bright))
         causes = 0
-        if v_obs == "SUPPORTED":
+        if polluted:
             causes += 1
             hush = tally(sel("on_view_same", quiet=True) + sel("on_save_view", quiet=True))
             bullets.append("Cause: reading the controller's state within seconds of a command"
@@ -2551,7 +2652,31 @@ def analyse(trials, meta):
                            " turn-on commands worked (%s came on). Home Assistant polls every"
                            " 30 s, so a poll landing right after a turn-on kills it."
                            % _frac(hush))
-        if v_timing == "SUPPORTED":
+        elif v_obs in ("SUPPORTED", "LIKELY"):
+            bullets.append("%s a status request, which is what Home Assistant's poll sends"
+                           " every 30 s, changes what a controller that is off does with the"
+                           " commands that follow. %s Every other trial here was made on a"
+                           " controller that had been asked for its state while off, which is"
+                           " the situation Home Assistant is in."
+                           % ("Found:" if v_obs == "SUPPORTED" else "One trial suggests that",
+                              poll_text))
+        save_is_timing = (v_timing == "SUPPORTED" and v_save == "SUPPORTED"
+                          and plain["grade"] == "PASS"
+                          and any(hit.startswith("on_save_view") for hit in timing_hits))
+        if save_is_timing:
+            causes += 1
+            hit = next(hit for hit in timing_hits if hit.startswith("on_save_view"))
+            bullets.append("Cause: the save between the power-on and the select, when the"
+                           " three are sent 0.3 s apart. Power on + select lights it (%s came"
+                           " on); with the save in between it does not (%s); and the same"
+                           " three commands further apart work (%s)."
+                           % (_frac(g_plain), _frac(g_bright), hit))
+        elif v_timing == "SUPPORTED" and plain["grade"] == "PASS":
+            causes += 1
+            bullets.append("Cause: timing. Commands sent 0.3 s apart after the power-on do not"
+                           " all take effect; the same commands spaced further apart work"
+                           " (%s)." % timing_hits[0])
+        elif v_timing == "SUPPORTED":
             causes += 1
             bullets.append("Cause: timing. A command sent 0.3 s after the power-on is lost or"
                            " undoes it; the same commands spaced further apart work (%s)."
@@ -2597,7 +2722,8 @@ def analyse(trials, meta):
                 and v_dep != "SUPPORTED" and control["grade"] == "PASS":
             bullets.append("A power-on by itself does not light the strip (%s came on); it"
                            " needs an effect command after it." % _frac(only))
-        if v_save == "SUPPORTED" and v_toggle != "SUPPORTED" and v_dark != "SUPPORTED":
+        if v_save == "SUPPORTED" and v_toggle != "SUPPORTED" and v_dark != "SUPPORTED" \
+                and not save_is_timing:
             causes += 1
             bullets.append("Cause: the save. Power on + select lights it (%s), but with a save"
                            " in between it does not (%s)." % (_frac(g_plain), _frac(g_bright)))
@@ -2659,6 +2785,8 @@ def analyse(trials, meta):
                        and retry["grade"] == "PASS" else
                        "A second try straight after did not help either (%s came on)."
                        % _frac(retry) if retry["n"] else ""))
+    if mid_text and not polluted and not hopeless:
+        fix.append("Integration: keep the status poll out of a turn-on. %s" % mid_text)
     if best_plain and plain["grade"] != "PASS" \
             and (best_plain["recipe"], best_plain["gap"]) != ("on_view_same", SPACING):
         fix.append("Integration, plain turn-on from off: %s%s. (%s came on.)" % (
@@ -2877,11 +3005,21 @@ def write_report(run_dir, result):
     add("## Staying on")
     add("")
     for row in result["soak"]:
+        # A poll made the way Home Assistant makes it reads the report before
+        # this one, so the first poll after a turn-on can still say "off".
+        pattern = row["pattern"] or ""
+        if row["off_from"] is not None:
+            seen = "reported off from +%s s" % row["off_from"]
+        elif "1" not in pattern:
+            seen = "never reported on"
+        elif pattern.startswith("1"):
+            seen = "stayed on throughout"
+        else:
+            seen = "stayed on throughout (the first %s after the turn-on still said off: a" \
+                   " poll made this way reads the report before the newest)" % (
+                       "poll" if pattern.index("1") == 1 else "%d polls" % pattern.index("1"))
         add("- Turned on with `%s`, then polled every 30 s the way Home Assistant does for"
-            " %d min: **%s**." % (row["recipe"], row["minutes"],
-                                  "stayed on throughout" if row["on_final"]
-                                  and "0" not in (row["pattern"] or "")
-                                  else "reported off from +%s s" % row["off_from"]))
+            " %d min: **%s**." % (row["recipe"], row["minutes"], seen))
     if not result["soak"]:
         add("- Not tested yet.")
     add("")
@@ -2997,7 +3135,11 @@ def write_report(run_dir, result):
     if left:
         add("## How the controller was left")
         add("")
-        add("- Switch state %s, last effect '%s'." % (left.get("switch"), _md(left.get("effect"))))
+        if left.get("switch") is None:
+            add("- The controller could not be read at the end, so nothing was put back.")
+        else:
+            add("- Switch state %s, last effect '%s'."
+                % (left.get("switch"), _md(left.get("effect"))))
         for name in left.get("lab_effects_left") or []:
             add("- Lab effect **not deleted**: %s. Delete it in the Trimlight app, or run the"
                 " script with `--cleanup`." % name)
@@ -3045,6 +3187,8 @@ SIM_DEFAULTS = dict(
     dead=False,  # no command does anything
     meddle=None,  # something else flips the switch this often (seconds)
     has_id=True,  # currentEffect carries the effect's id
+    polled_off=False,  # asked for its state while off, it takes commands as one was measured to
+    list_lag=0.0,  # seconds before a save or a delete shows in the effect list (twice that when off)
 )
 SIM_MODELS = {
     "healthy": {},
@@ -3061,6 +3205,8 @@ SIM_MODELS = {
     "save_kills": {"save_kills": 10.0},
     "dead": {"dead": True},
     "meddler": {"meddle": 437.0},
+    # What a real controller (firmware 1.17.75) did over eight hours of trials.
+    "measured": {"polled_off": True, "list_lag": 5.0},
 }
 
 
@@ -3096,8 +3242,18 @@ class SimController:
         self.last_cmd = clock.now() - 18 * 3600
         self.timers = []
         self.deaf_until = 0.0
-        self.next_meddle = clock.now() + 200.0
+        self.next_meddle = clock.now() + 220.0
         self.history = [(clock.now() - 18 * 3600, 0, copy.deepcopy(self.current))]
+        # The measured controller: when it was last asked for its state while
+        # off, whether it has let one command go by since, and the reports it
+        # made when asked, each with the moment the cloud has it.
+        self.asked = None
+        self.swallowed = False
+        self.reports = [(float("-inf"), 0, copy.deepcopy(self.current))]
+        # What the cloud lists as saved, which can run behind the controller.
+        self.listing = [(float("-inf"), [self._public(e) for e in self.effects])]
+        # Commands to let go by unanswered, by kind: for testing the clean-up.
+        self.drop = {}
 
     # -- state changes ---------------------------------------------------- #
 
@@ -3106,6 +3262,7 @@ class SimController:
 
     def _off(self):
         self.switch, self.lit, self.on_at = 0, False, None
+        self.asked, self.swallowed = None, False
         self._log()
 
     def _on(self):
@@ -3144,6 +3301,11 @@ class SimController:
         m, now = self.m, self.clock.now()
         idle = now - self.last_cmd
         self.last_cmd = now
+        if self.drop.get(kind, 0) > 0:
+            self.drop[kind] -= 1
+            return True
+        if m["polled_off"]:
+            return self._polled_off_loses(now)
         if m["dead"] or now < self.deaf_until or (
                 m["flaky"] and self.rng.random() < m["flaky"]):
             return True
@@ -3152,7 +3314,46 @@ class SimController:
         return (kind != "switch" and m["drop_after_on"] and self.on_at is not None
                 and now - self.on_at < m["drop_after_on"])
 
+    def _polled_off_loses(self, now):
+        """What becomes of a command on the measured controller.
+
+        On, or off and not asked for its state since it went off, it acts on
+        everything at once. Asked while off, it loses what it is sent for 5 s,
+        lets the next command go by, acts on the one after that, and then
+        takes no other for 5 s.
+        """
+        if now < self.deaf_until:
+            return True
+        if self.switch or self.asked is None:
+            return False
+        if now - self.asked < 5.0:
+            return True
+        if not self.swallowed:
+            self.swallowed = True
+            return True
+        self.asked, self.swallowed = None, False
+        self.deaf_until = now + 5.0
+        return False
+
+    def _relist(self, lag=True):
+        """Note the effect list as the cloud will show it once it catches up."""
+        delay = self.m["list_lag"] * (1 if self.switch else 2) if lag else 0.0
+        self.listing.append((self.clock.now() + delay, [self._public(e) for e in self.effects]))
+
+    def _listed(self):
+        now = self.clock.now()
+        shown = [entry for entry in self.listing if entry[0] <= now]
+        self.listing = shown[-1:] + [entry for entry in self.listing if entry[0] > now]
+        return [dict(effect) for effect in shown[-1][1]]
+
     def _reported(self):
+        if self.m["polled_off"]:
+            # The cloud holds the report made at the last request for one,
+            # from a second after that request.
+            now = self.clock.now()
+            ready = [entry for entry in self.reports if entry[0] <= now]
+            self.reports = ready[-1:] + [entry for entry in self.reports if entry[0] > now]
+            return ready[-1][1], ready[-1][2]
         cutoff = self.clock.now() - self.m["lag"]
         entry = self.history[0]
         for item in self.history:
@@ -3182,13 +3383,21 @@ class SimController:
             if self.m["observer"] and self.on_at is not None \
                     and self.clock.now() - self.on_at < self.m["observer"]:
                 self._off()
+            if self.m["polled_off"]:
+                now = self.clock.now()
+                if not self.switch:
+                    # Whatever it had let go by, it starts over.
+                    self.asked, self.swallowed = now, False
+                # Brought on less than 8 s ago, it still reports itself off.
+                on = bool(self.switch) and (self.on_at is None or now - self.on_at >= 8.0)
+                self.reports.append((now + 1.0, 1 if on else 0, dict(self.current)))
             return 0, None, None
         if path.endswith("/device/get"):
             switch, current = self._reported()
             return 0, None, {
                 "name": "Simulated house", "switchState": switch, "connectivity": 1,
                 "currentEffect": self._public(current, self.m["has_id"]),
-                "effects": [self._public(e) for e in self.effects], "daily": [], "calendar": []}
+                "effects": self._listed(), "daily": [], "calendar": []}
         if path.endswith("/device/update"):
             if not self._lost("switch"):
                 self._on() if payload.get("switchState") else self._off()
@@ -3205,6 +3414,9 @@ class SimController:
             if same and self.m["view_same"] == "toggle" and self.lit:
                 self._off()
                 return 0, None, None
+            if self.m["polled_off"] and not self.switch:
+                # The effect command is what brings the measured one on.
+                self.switch, self.on_at = 1, self.clock.now()
             self._show(copy.deepcopy(effect))
             return 0, None, None
         if path.endswith("/effect/save"):
@@ -3215,11 +3427,15 @@ class SimController:
                 effect = dict(fields, id=self.next_id, _by="api")
                 self.next_id += 1
                 self.effects.append(effect)
+                self._relist(lag=False)  # a new effect is listed at once
                 return 0, None, {"id": effect["id"]}
             effect = self._find(payload["id"])
             if effect is None:
                 return 12005, "The effect does not exist", None
+            if (self.m["polled_off"] or self.drop) and self._lost("save"):
+                return 0, None, {"id": effect["id"]}  # answered all the same
             effect.update(fields, _by="api")
+            self._relist()
             if self.current.get("id") == effect["id"]:
                 self.current.update(copy.deepcopy(fields), _by="api")  # stored, not repainted
                 self._log()
@@ -3229,11 +3445,16 @@ class SimController:
                 self.deaf_until = self.clock.now() + 5.0
             return 0, None, {"id": effect["id"]}
         if path.endswith("/effect/preview"):
-            if not self._lost("preview"):
+            if self.m["polled_off"] and not self.switch:
+                self._lost("preview")  # taken like any command, but it lights nothing
+            elif not self._lost("preview"):
                 self._show(dict(copy.deepcopy(payload), id=-1, _by="api"))
             return 0, None, None
         if path.endswith("/effect/delete"):
+            if (self.m["polled_off"] or self.drop) and self._lost("delete"):
+                return 0, None, None  # answered all the same
             self.effects = [e for e in self.effects if e["id"] != payload.get("id")]
+            self._relist()
             return 0, None, None
         return 404, "unknown path", None
 
@@ -3295,6 +3516,7 @@ def simulate(model, run_dir, depth="standard", watched=True, seed=1, rewrite=Tru
     lab.pick_device()
     lab.preflight()
     lab.estimate_plan()
+    clock.sleep(20.0)  # a person reads the plan and presses Enter
     try:
         lab.run()
     except Abort as err:
@@ -3348,7 +3570,70 @@ SELFTEST = {
     "dead": {"ha_plain": "FAIL", "control": "FAIL", "best": None, "interference": "UNCLEAR",
              "reselect_turns_off": "UNCLEAR"},
     "meddler": {"interference": "SUPPORTED", "noisy": True, "best": None, "best_bright": None},
+    # The diagnosis the real controller's records lead to.
+    "measured": {"ha_plain": "PASS", "ha_bright": "FAIL", "control": "PASS",
+                 "polling": "SUPPORTED", "timing": "SUPPORTED", "save_disturbs": "SUPPORTED",
+                 "same_effect_trigger": "REFUTED", "reselect_turns_off": "REFUTED",
+                 "effect_dependent": "REFUTED", "idle": "REFUTED", "interference": "REFUTED",
+                 "power_on_restores": "NO", "reports_match_lights": "YES",
+                 "best": ("on_view_same", SPACING), "best_bright": ("on_save_view", 5.0)},
 }
+
+# The clean-up against a controller that answers success and lets commands go
+# by: what it loses, and whether a lab effect may then be left behind.
+SELFTEST_CLEANUP = (
+    ("nothing lost", {}, False),
+    ("deletes and a save lost", {"delete": 2, "save": 1}, False),
+    ("every delete lost", {"delete": 99}, True),
+)
+
+
+def selftest_cleanup():
+    """Check that the clean-up re-sends what was lost, and says what it left."""
+    import tempfile
+
+    failures = 0
+    for title, drop, expect_left in SELFTEST_CLEANUP:
+        run_dir = tempfile.mkdtemp(prefix="trimlight-selftest-")
+        OUT.quiet = True
+        wrong = {}
+        try:
+            clock = VirtualClock()
+            tz = timezone(timedelta(hours=-6))
+            journal = Journal(run_dir, clock, tz)
+            controller = SimController(clock, "measured")
+            cloud = Cloud(SimTransport(controller, clock), clock, journal, tz)
+            lab = Lab(cloud, clock, journal, NoHuman(),
+                      {"depth": "quick", "seed": 1, "attended": False, "rewrite_ok": False})
+            lab.pick_device()
+            lab.preflight()
+            lab.create_lab_effects()
+            # A brightness a trial changed, on a controller left the way the
+            # first long run was: off, and asked for its state moments ago.
+            first = controller.effects[0]
+            lab.state["restore"][str(first["id"])] = {
+                "name": first["name"], "brightness": first["brightness"]}
+            first["brightness"] = BRIGHT_B
+            controller._relist(lag=False)
+            lab.read()
+            controller.drop = dict(drop)
+            lab.cleanup()
+            left = lab.state["left"]
+            there = sorted(e["name"] for e in controller.effects if e["name"] in LAB_NAMES)
+            if sorted(left["lab_effects_left"]) != there:
+                wrong["said to be left"] = (there, left["lab_effects_left"])
+            if bool(there) != expect_left:
+                wrong["lab effects left"] = (expect_left, there)
+            if first["brightness"] != 230 or left["brightness_not_restored"]:
+                wrong["brightness"] = (230, first["brightness"])
+            if controller.switch != 0 or left["switch"] != 0:
+                wrong["switch"] = (0, controller.switch)
+        finally:
+            shutil.rmtree(run_dir, ignore_errors=True)
+            OUT.quiet = False
+        say("%-31s %s" % ("clean-up, " + title, "ok" if not wrong else "WRONG: %s" % wrong))
+        failures += bool(wrong)
+    return failures
 
 
 def selftest(keep=None):
@@ -3398,6 +3683,7 @@ def selftest(keep=None):
             OUT.quiet = True
             failures += bool(wrong)
     OUT.quiet = False
+    failures += selftest_cleanup()
     say("selftest: %s" % ("all diagnoses correct" if not failures else "%d wrong" % failures))
     return failures
 
@@ -3511,6 +3797,73 @@ def load_trials(run_dir):
     return trials
 
 
+def report_only(run_dir):
+    """Write a run's report again from its records. Nothing is sent anywhere."""
+    run_dir = os.path.abspath(run_dir)
+    try:
+        with open(os.path.join(run_dir, "state.json"), encoding="utf-8") as handle:
+            state = json.load(handle)
+    except (OSError, ValueError):
+        raise Abort("%s has no state.json: it is not a run folder of this script."
+                    % run_dir) from None
+    trials = load_trials(run_dir)
+    effects, calls, unparseable, last = [], 0, 0, None
+    try:
+        with open(os.path.join(run_dir, "events.jsonl"), encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                last = event.get("t") or last
+                if event.get("k") == "api":
+                    calls += 1
+                    unparseable += event.get("code") == UNPARSEABLE_CODE
+                elif event.get("k") == "effects" and isinstance(event.get("effects"), list):
+                    effects = event["effects"]
+    except OSError:
+        pass
+    snapshot = {}
+    try:
+        with open(os.path.join(run_dir, "snapshot_before.json"), encoding="utf-8") as handle:
+            snapshot = json.load(handle)
+    except (OSError, ValueError):
+        pass
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    try:
+        elapsed = (datetime.fromisoformat(last)
+                   - datetime.fromisoformat(state["started"])).total_seconds()
+    except (KeyError, TypeError, ValueError):
+        elapsed = 0
+    made_with = state.get("version")
+    meta = {
+        "version": VERSION if made_with == VERSION else
+        "%s, reading the records of a run made with %s" % (VERSION, made_with),
+        "device": state.get("device") or {}, "roles": state.get("roles") or {},
+        "calib": state.get("calib") or {}, "anomalies": state.get("anomalies") or [],
+        "notes": state.get("notes") or [], "original": state.get("original"),
+        "depth": state.get("depth"), "attended": any(t.get("attended") for t in trials),
+        "effects": [describe_effect(e) for e in effects if isinstance(e, dict)],
+        "daily": snapshot.get("daily"), "calendar": snapshot.get("calendar"),
+        "elapsed": elapsed, "calls": calls, "twin_of": state.get("twin_of"),
+        "rewrote": state.get("rewrote"), "started": state.get("started"), "now": last,
+        "left": state.get("left"), "unparseable": unparseable, "simulated": None,
+        "stopped": state.get("stopped"), "core_done": bool(state.get("core_done")),
+    }
+    result = analyse(trials, meta)
+    write_report(run_dir, result)
+    say("=" * 72)
+    for bullet in result["bullets"]:
+        say("• " + bullet)
+    for item in result["fix"]:
+        say("→ " + item)
+    say("=" * 72)
+    say("Report:        %s" % os.path.join(run_dir, "report.md"))
+    return 0
+
+
 def detach(run_dir):
     """Carry on in the background so the terminal can be closed."""
     if not hasattr(os, "fork"):
@@ -3566,7 +3919,7 @@ def real_run(args):
     say("")
     client_id, secret = resolve_credentials(args, ha_dir, interactive)
 
-    state, trials = None, []
+    state, trials, long_ago = None, [], False
     if resume_dir:
         run_dir = os.path.abspath(resume_dir)
         try:
@@ -3576,6 +3929,11 @@ def real_run(args):
             raise Abort("%s has no state.json: it is not a run folder of this script."
                         % run_dir) from None
         trials = load_trials(run_dir)
+        try:
+            written = os.path.getmtime(os.path.join(run_dir, "events.jsonl"))
+            long_ago = time.time() - written > 30 * 60
+        except OSError:
+            long_ago = True
     else:
         run_dir = make_run_dir(args.out, datetime.now().astimezone())
     OUT.attach(os.path.join(run_dir, "console.log"))
@@ -3600,9 +3958,16 @@ def real_run(args):
     lab.pick_device()
 
     if args.cleanup:
+        calib = lab.state.get("calib") or {}
+        lab.can_identify = bool(calib.get("identify"))
+        if isinstance(calib.get("lag"), (int, float)):
+            lab.lag = calib["lag"]
         lab.read()
         lab.roles = lab.state.get("roles") or {}
-        lab.cleanup()
+        if long_ago:
+            say("That run ended a while ago, so the switch and the effect are left the way"
+                " they are now.")
+        lab.cleanup(as_found=long_ago)
         return 0
 
     if not resume_dir:
@@ -3741,7 +4106,10 @@ def main(argv=None):
                         help="after the questions, keep running in the background")
     parser.add_argument("--resume", metavar="DIR", help="continue an interrupted run")
     parser.add_argument("--cleanup", metavar="DIR",
-                        help="only undo what an interrupted run left on the controller")
+                        help="only undo what a run left on the controller")
+    parser.add_argument("--report", metavar="DIR",
+                        help="write a run's report again from its records; nothing is sent"
+                             " to the controller, and no credentials are needed")
     parser.add_argument("--seed", type=int, default=20261207, help=argparse.SUPPRESS)
     parser.add_argument("--simulate", choices=sorted(SIM_MODELS), help=argparse.SUPPRESS)
     parser.add_argument("--selftest", action="store_true",
@@ -3765,6 +4133,8 @@ def main(argv=None):
         say("Report: %s" % os.path.join(run_dir, "report.md"))
         return 0
     try:
+        if args.report:
+            return report_only(args.report)
         return real_run(args)
     except Abort as err:
         say("\n! " + str(err))
