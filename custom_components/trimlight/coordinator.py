@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from datetime import timedelta
@@ -28,9 +29,24 @@ _LOGGER = logging.getLogger(__name__)
 UNPARSEABLE_DEVICE_DATA_ISSUE = "unparseable_device_data"
 
 
+# Seconds between asking a controller to report and reading what the cloud
+# holds for it. The report takes a moment to arrive. Read 0.4 s after the
+# request, which is later than every poll used to read it, the cloud still
+# answered with the report before: a controller that had been on for 30 s was
+# shown as off, and Home Assistant saw every change one poll late. Read a
+# second after the request it was current every time (measured with
+# scripts/trimlight_lab.py).
+SHADOW_SETTLE = 1.5
+
+
 def unparseable_device_data_issue_id(device_id: str) -> str:
     """Return the repair issue id for a device whose stored data can't be parsed."""
     return f"{UNPARSEABLE_DEVICE_DATA_ISSUE}_{device_id}"
+
+
+async def _pause(seconds: float) -> None:
+    """Wait. A function of its own so that tests can stand in for the clock."""
+    await asyncio.sleep(seconds)
 
 
 class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -58,6 +74,56 @@ class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Device IDs with an "unparseable device data" repair issue raised, so
         # it can be cleared again on recovery, device removal, or unload.
         self._unparseable_issues: set[str] = set()
+        # time.monotonic() of the last request for a report sent to each
+        # device. A controller that is off loses commands for a few seconds
+        # after one, so a turn-on needs to know how long ago it was.
+        self._asked_at: dict[str, float] = {}
+        # Whether a poll is under way, and the devices it has asked to report
+        # so far. Until a device is in there, its request is still to come.
+        self._poll_under_way = False
+        self._asked_this_poll: set[str] = set()
+        # time.monotonic() until which the poll stays away, per device that a
+        # command sequence is under way for which a request for a report
+        # would disturb.
+        self._left_alone_until: dict[str, float] = {}
+
+    def seconds_since_asked(self, device_id: str) -> float | None:
+        """Return how long ago a device was last asked to report, if ever.
+
+        Zero while a poll is under way that has yet to ask it. The request is
+        then about to go out, and a command sent to the device now would have
+        it straight behind it, or in between itself and the next command.
+        """
+        if self._poll_under_way and device_id not in self._asked_this_poll:
+            return 0.0
+        asked_at = self._asked_at.get(device_id)
+        return None if asked_at is None else time.monotonic() - asked_at
+
+    def leave_alone(self, device_id: str, seconds: float) -> None:
+        """Keep the poll away for the next ``seconds``, for a device's sake.
+
+        A poll that falls in that time sends nothing at all, and every device
+        keeps the data from the poll before. Nothing at all rather than
+        nothing to this one device, because the command sequences that were
+        measured to work had the cloud to themselves, and a poll skipped here
+        and there costs little.
+
+        A later call for the same device replaces the one before it, so a
+        sequence can ask for longer than it expects to need and shorten that
+        once it is done. Always a bounded time: a sequence that dies must not
+        stop the polling.
+        """
+        self._left_alone_until[device_id] = time.monotonic() + seconds
+
+    def _poll_is_held_off(self) -> bool:
+        """Return True while a command sequence wants the poll kept away."""
+        now = time.monotonic()
+        self._left_alone_until = {
+            device_id: until
+            for device_id, until in self._left_alone_until.items()
+            if now < until
+        }
+        return bool(self._left_alone_until)
 
     async def async_shutdown(self) -> None:
         """Clear this entry's repair issues on unload.
@@ -146,6 +212,24 @@ class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch data from the Trimlight API."""
+        if self.data and self._poll_is_held_off():
+            # A command sequence is under way that a request for a report
+            # would disturb. The data stays as the last poll left it, the
+            # stamps on it included, so nothing takes it for news.
+            _LOGGER.debug("In the middle of a command sequence; skipping this poll")
+            return self.data
+
+        # From here until each device has been asked, a command sequence that
+        # must not have a request for a report near it holds back.
+        self._poll_under_way = True
+        try:
+            return await self._poll()
+        finally:
+            self._poll_under_way = False
+            self._asked_this_poll.clear()
+
+    async def _poll(self) -> dict[str, Any]:
+        """Ask every device to report and fetch what the cloud then holds."""
         try:
             devices = await self.api.get_devices()
         except TrimlightAuthError as err:
@@ -177,8 +261,13 @@ class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
                 continue
 
-            # Notify the device to push fresh shadow data, then fetch detail.
-            await self.api.notify_update_shadow(device_id)
+            # Notify the device to push fresh shadow data, give the report
+            # time to arrive, then fetch detail.
+            asked_from = time.monotonic()
+            asked = await self.api.notify_update_shadow(device_id)
+            self._asked_at[device_id] = time.monotonic()
+            self._asked_this_poll.add(device_id)
+            await _pause(SHADOW_SETTLE)
             try:
                 detail = await self.api.get_device(device_id)
                 if not isinstance(detail, dict):
@@ -203,6 +292,13 @@ class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # fetch keeps timing out, and the light entity needs to know how
             # old the effects list really is.
             merged["_fetched_at"] = time.monotonic()
+            # The earliest the controller can have been asked for the report
+            # this detail should hold: the report says nothing about anything
+            # that happened after it. Left out when the cloud did not take
+            # the request, since the detail may then only repeat an older
+            # report.
+            if asked is True:
+                merged["_asked_at"] = asked_from
             # An explicit list is authoritative, even an empty one: the user
             # may genuinely have deleted every saved effect.
             effects = merged.get("effects")
@@ -247,5 +343,7 @@ class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for device_id in self._unparseable_issues - listed:
             self._clear_unparseable_issue(device_id)
         self._detail_failures &= listed
+        for device_id in set(self._asked_at) - listed:
+            del self._asked_at[device_id]
 
         return result

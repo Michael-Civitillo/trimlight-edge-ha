@@ -68,9 +68,11 @@ This integration is available in the HACS default repository — no custom repo 
 
 ## 🧠 How It Works
 
-Every 30 seconds, the integration polls the Trimlight cloud API (`trimlight.ledhue.com`). Before each poll it asks the device to report its latest state, then fetches the full detail — switch state, current effect, and your saved effects list.
+Every 30 seconds, the integration polls the Trimlight cloud API (`trimlight.ledhue.com`). Before each poll it asks the device to report its latest state, gives the report a moment to arrive, then fetches the full detail — switch state, current effect, and your saved effects list.
 
-Turning a light on from off switches the controller to manual mode and then re-activates the effect it was last showing. The second step matters: some controllers accept the switch but stay dark until they are told what to display. The same goes for a light its Trimlight timer has lit, since turning it on from HA takes the controller off its timer.
+Turning a light on from off switches the controller to manual mode and then tells it which effect to show: the one you asked for, or the one it was last showing. The second step is what lights the strip. Measured on a real controller (firmware 1.17.75), a controller that is off and has been asked for its state loses what it is sent for a few seconds, ignores the next command, acts on the one after, and then takes no other for about five seconds, while the cloud answers "success" to all of them. So HA sends a turn-on from off at least nine seconds after its last status request, keeps its poll away while the turn-on goes out, and applies a brightness or a colour only once the strip is on. Some ten seconds later it checks that the controller reports itself on, and sends the turn-on once more if it does not.
+
+A light its Trimlight timer has lit is also told again what to show, since turning it on from HA takes the controller off its timer.
 
 Authentication uses the official HMAC-SHA256 token scheme from the Trimlight V2 API docs.
 
@@ -141,11 +143,24 @@ The point is — once your Trimlight is in HA, it plays nicely with everything e
 ## ⚠️ Known Limitations
 
 - **Patterns started from the Trimlight app** — HA recognises what is running when it is one of your saved effects. A pattern that isn't saved can't be identified, so HA keeps showing the last effect it knew, and the next time HA turns the light on from off it brings that effect back. Save the pattern as an effect in the Trimlight app if you want HA to recognise it.
-- **Changes made outside HA show up on the next poll** — HA learns what the Trimlight app or a timer did only when it next polls, every 30 seconds, and for a minute after its own commands it doesn't take polls into account. Turning a light on from HA in that time, after starting a pattern in the app, can bring back the effect HA last knew in its place.
+- **Turning on from off takes a few seconds** — a controller that is off has to be sent its commands spaced out (see How It Works). A plain turn-on, or one that names an effect, waits up to nine seconds when HA has just polled the controller, and is otherwise sent at once. One that sets a brightness or a colour takes about ten seconds more: the strip comes on with the effect first and takes the brightness or colour after. An automation waits for `light.turn_on` to finish, so put actions that shouldn't wait before it, or in a `parallel:` block. A light that is already on is not delayed.
+- **Changes made outside HA show up on the next poll** — HA learns what the Trimlight app or a timer did only when it next polls, every 30 seconds, and for a minute after its own commands it doesn't take polls into account. Turning a light on from HA in that time, after starting a pattern in the app, can bring back the effect HA last knew in its place. And if you switch a light off in the app within about half a minute of HA turning it on, HA may turn it on again, once: it can't tell that apart from a turn-on the controller never acted on.
 - **Timers and rotating patterns** — the controller is either off, in manual mode, or on its timer, so turning a light on or off from HA takes it off its Trimlight timer until you select Timer again in the app. HA also shows one saved effect at a time: when it turns a light on from off, or takes it off its timer, a rotation through several effects doesn't carry on.
 - **Cloud only** — there's no local API. Everything goes through Trimlight's servers. If their cloud is down, your lights will show as unavailable in HA (but will still work from the app and their own timers). ☁️
 - **Rate limiting** — the Trimlight API rejects rapid concurrent requests. The integration throttles calls with a 300ms minimum gap. Very fast color changes from the HA UI are smoothed out automatically.
 - **"Could not fetch detail" / API error 12006** — occasionally Trimlight's cloud can't parse what a controller has stored, and that device's effect list, brightness, and schedule stay empty in HA (on/off still works). It's caused by the effects saved on the controller — duplicate names or names with unusual characters are known triggers — and only the Trimlight app can fix it. HA raises a repair issue (**Settings → Repairs**) with what to check. 🛠️
+
+---
+
+## 🔬 When the Lights Don't Do What HA Says
+
+Trimlight's cloud answers "success" to a command whether or not the controller carries it out, so HA's log can't show why a strip stayed dark. [`scripts/trimlight_lab.py`](scripts/trimlight_lab.py) can: it sends your controller a few hundred timed command sequences directly, reads back what it reports after each one, and writes a report of which sequences light the strip and which leave it dark. The turn-on behaviour described above was measured with it.
+
+```bash
+python3 trimlight_lab.py --quick
+```
+
+It needs Python 3.9 or newer and nothing else, and asks for your Client ID and Client Secret (they are never written to disk). The quick run takes two to three hours; the lights switch on and off throughout, and the integration should be disabled meanwhile so its polling stays out of the results. When it ends it puts back what it changed, names anything it couldn't, and leaves a zip of its records you can attach to an issue.
 
 ---
 

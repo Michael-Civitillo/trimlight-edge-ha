@@ -234,12 +234,14 @@ class TrimlightApi:
             {"deviceId": device_id, "currentDate": self._current_date()},
         )
 
-    async def notify_update_shadow(self, device_id: str) -> None:
+    async def notify_update_shadow(self, device_id: str) -> bool:
         """Ask the device to push its latest shadow data before polling.
 
-        Best-effort: the result is discarded, so a failure is swallowed and
-        the request is never retried — running the full retry ladder here
-        would only stretch the poll cycle for nothing.
+        Best-effort: a failure is swallowed and the request is never retried,
+        since running the full retry ladder here would only stretch the poll
+        cycle for nothing. Returns whether the cloud took the request, which
+        is what tells a detail read after it from one that may only repeat an
+        older report.
         """
         try:
             await self._request(
@@ -249,7 +251,8 @@ class TrimlightApi:
                 attempts=1,
             )
         except TrimlightApiError:
-            pass  # Non-critical; best-effort
+            return False  # Non-critical; best-effort
+        return True
 
     # ------------------------------------------------------------------ #
     # Device control                                                       #

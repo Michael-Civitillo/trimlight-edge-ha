@@ -60,6 +60,53 @@ PARALLEL_UPDATES = 1
 # Seconds to hold optimistic state after a command before trusting API state.
 _COMMAND_COOLDOWN = 60
 
+# How a controller that is off takes commands. Every poll starts by asking the
+# controller to report (notify-update-shadow), and on the one measured, over
+# an eight-hour run of scripts/trimlight_lab.py (firmware 1.17.75), that
+# request changes what a controller that is off does with what it is sent
+# next:
+#
+#   - for the first seconds after it, commands are lost. A power-on sent 2 s
+#     after the request did nothing in 41 of 41 tries;
+#   - after that the next command, whichever it is, is lost too. A power-on on
+#     its own lit nothing in 18 of 18 tries;
+#   - the command after that one is acted on, and the controller then takes no
+#     other for a few seconds. A second command 0.6 s behind it was dropped in
+#     22 of 22 tries, and 3 s behind it in 2 of 2; from 5 s on it was acted on
+#     in 11 of 11.
+#
+# So "power on, show the effect" lit the strip in 38 of 38 tries, and "power
+# on, save the brightness, show the effect", which is how a turn-on with a
+# brightness or a colour used to be sent, in 0 of 13: the save took the one
+# place, the strip was never told to show anything, and the power-on had been
+# lost. The same commands with the save and its effect command held back until
+# the controller had come on worked in 5 of 5.
+#
+# A controller that is on showed none of this. Nor did one that had not been
+# asked to report since it was switched off: of four tries on one, the two
+# that could tell the difference had it act on every command at once.
+#
+# Seconds to leave between a request for a report and a turn-on from off: the
+# distance the 38 turn-ons that worked had from theirs.
+_REPORT_CLEARANCE = 9.0
+# How many times a turn-on looks whether it is that far from one, waiting in
+# between, before it goes ahead regardless.
+_CLEARANCE_LOOKS = 6
+# Seconds to give a controller that is coming on from off before sending it
+# anything else. The tries that worked left 5 s; this allows some more.
+_WAKE_SETTLE = 7.0
+# Seconds after the last command of a turn-on from off during which the
+# controller is not polled. A request for a report sent between the power-on
+# and the effect command left the strip dark; the turn-ons that worked had
+# none until 3 s after their last command.
+_QUIET_AFTER_TURN_ON = 3.5
+# The longest a turn-on may keep the poll away, however long it takes.
+_QUIET_LIMIT = 60.0
+# Seconds after a turn-on's last command from which a report says whether it
+# took. One asked for 3 s after a turn-on that worked still said "off"; asked
+# for 8 s after it, it said "on" every time.
+_CONFIRM_AFTER = 10.0
+
 # Maximum pixel entries in a custom effect (API docs: index range [0, 29]).
 _MAX_PIXEL_ENTRIES = 30
 
@@ -118,6 +165,19 @@ class _OwnSave(NamedTuple):
 
     brightness: int
     saved_at: float  # time.monotonic()
+
+
+class _SentTurnOn(NamedTuple):
+    """A turn-on Home Assistant has sent and not yet seen the controller take."""
+
+    kwargs: dict[str, Any]
+    sent_at: float  # time.monotonic() of its last command
+    again: bool  # whether it was already the second try
+
+
+async def _pause(seconds: float) -> None:
+    """Wait. A function of its own so that tests can stand in for the clock."""
+    await asyncio.sleep(seconds)
 
 
 def _api_color_to_hs(color: int) -> tuple[float, float]:
@@ -544,6 +604,15 @@ class TrimlightLight(
         self._reactivation_owed_since: float | None = None
         # What the controller reported running when that note was left.
         self._owed_while_running: tuple | None = None
+        # time.monotonic() before which the controller is not to be sent a
+        # command, because it is still coming on from off, or None.
+        self._ready_at: float | None = None
+        # The turn-on HA last sent, until a report from the controller shows
+        # how it went, or None.
+        self._unconfirmed: _SentTurnOn | None = None
+        # The second try at a turn-on the controller did not take, while it
+        # runs.
+        self._retry_task: asyncio.Task[None] | None = None
         # Serializes this entity's commands: the check-then-act on the cached
         # color slot id would otherwise race when e.g. dragging the color
         # wheel fires several service calls, creating duplicate effects.
@@ -585,6 +654,12 @@ class TrimlightLight(
         # _sync_from_data returns early while the detail is stale, so the
         # restored values still stand in when there is nothing live to use.
         self._sync_from_data()
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Drop a second try at a turn-on that is still under way."""
+        if self._retry_task is not None:
+            self._retry_task.cancel()
+        await super().async_will_remove_from_hass()
 
     @property
     def extra_restore_state_data(self) -> ExtraStoredData:
@@ -752,7 +827,7 @@ class TrimlightLight(
         return usable[0], "its saved effects (the first one)"
 
     def _effect_to_resume(
-        self, turning_on: bool
+        self, turning_on: bool, *, quiet: bool = False
     ) -> tuple[dict[str, Any] | None, bool]:
         """Return the effect to act on when a turn-on names no effect or colour.
 
@@ -780,13 +855,14 @@ class TrimlightLight(
         if fallback is None:
             return None, False
         effect, source = fallback
-        _LOGGER.info(
-            "Home Assistant does not know which effect %s was last showing;"
-            " picked '%s' from %s to turn it on with",
-            self._device_id,
-            effect["name"],
-            source,
-        )
+        if not quiet:
+            _LOGGER.info(
+                "Home Assistant does not know which effect %s was last showing;"
+                " picked '%s' from %s to turn it on with",
+                self._device_id,
+                effect["name"],
+                source,
+            )
         return effect, True
 
     def _running_signature(self) -> tuple | None:
@@ -967,9 +1043,81 @@ class TrimlightLight(
     def _handle_coordinator_update(self) -> None:
         """Sync state from coordinator, respecting the optimistic cooldown."""
         self._expire_own_saves()
+        self._confirm_turn_on()
         if not self._in_cooldown():
             self._sync_from_data()
         self.async_write_ha_state()
+
+    def _confirm_turn_on(self) -> None:
+        """Check a turn-on HA has sent against what the controller now reports.
+
+        The cloud answers a command with success whether or not the controller
+        acts on it, so the only way to know a turn-on took is a report asked
+        for once the controller has had time to come on. When that report
+        says the controller is still off, the turn-on is sent once more, as a
+        turn-on from off whatever HA believed the first time. A second report
+        of "off" is taken at its word, and HA shows the light off.
+
+        Only while HA's own command still outranks polled data. After that the
+        light simply shows what the controller reports.
+        """
+        sent = self._unconfirmed
+        if sent is None:
+            return
+        if not self._in_cooldown():
+            self._unconfirmed = None
+            return
+        data = self._data
+        asked_at = data.get("_asked_at")
+        if (
+            data.get("_detail_stale")
+            or not _is_number(asked_at)
+            or asked_at - sent.sent_at < _CONFIRM_AFTER
+        ):
+            # Not a report that can say: one from before the controller had
+            # time to come on, or no fresh report at all.
+            return
+        if self._resolve_is_on(data) is not False:
+            self._unconfirmed = None
+            return
+        if self._retry_task is not None and not self._retry_task.done():
+            return
+        waited = round(asked_at - sent.sent_at)
+        if sent.again:
+            self._unconfirmed = None
+            # Stop holding "on": the sync that follows shows what it reports.
+            self._last_command_time = None
+            _LOGGER.warning(
+                "%s still reports it is off %d s after Home Assistant sent"
+                " the turn-on a second time. Showing it as off",
+                self._device_id,
+                waited,
+            )
+            return
+        _LOGGER.warning(
+            "%s reports it is off %d s after Home Assistant turned it on, so"
+            " the controller did not act on the command. Sending the turn-on"
+            " again",
+            self._device_id,
+            waited,
+        )
+        self._retry_task = self.coordinator.config_entry.async_create_background_task(
+            self.hass,
+            self._async_turn_on_again(sent),
+            name=f"trimlight turn-on retry {self._device_id}",
+        )
+
+    async def _async_turn_on_again(self, sent: _SentTurnOn) -> None:
+        """Send a turn-on the controller did not take a second time."""
+        try:
+            await self._async_turn_on(sent.kwargs, again=sent)
+        except HomeAssistantError as err:
+            # Nobody is waiting on this call, so the log is where it can go.
+            _LOGGER.warning(
+                "The second try at turning on %s ended with: %s",
+                self._device_id,
+                err,
+            )
 
     @property
     def effect_list(self) -> list[str]:
@@ -1005,9 +1153,28 @@ class TrimlightLight(
             it refuses, and a light that is off is turned on anyway and the
             call then reports that the brightness was not applied
 
+        A light that is off is turned on the way a controller was measured to
+        need (see the notes on ``_REPORT_CLEARANCE``): not straight after a
+        poll, the effect before anything is saved, and the save only once the
+        controller has come on. That makes a turn-on from off with a
+        brightness or a colour take about ten seconds to return; the strip
+        lights sooner, as it last looked, and takes the new brightness or
+        colour at the end.
+
         Raises HomeAssistantError when the cloud command fails, after rolling
         back the optimistic state, so the failure is visible in the UI instead
         of being silently swallowed.
+        """
+        await self._async_turn_on(kwargs)
+
+    async def _async_turn_on(
+        self, kwargs: dict[str, Any], *, again: _SentTurnOn | None = None
+    ) -> None:
+        """Turn on the light; ``again`` marks a second try at an earlier call.
+
+        A second try is sent as a turn-on from off, since the controller has
+        just reported that it is, and only if nothing has been sent to the
+        light since the first.
         """
         effect_name: str | None = kwargs.get(ATTR_EFFECT)
         hs_color: tuple[float, float] | None = kwargs.get(ATTR_HS_COLOR)
@@ -1035,13 +1202,21 @@ class TrimlightLight(
                 hs_color = None
 
         async with self._command_lock:
+            if again is not None and self._unconfirmed is not again:
+                # Something else has been sent to the light since: that is
+                # what it should be doing now.
+                return
             # Whether this is a real turn-on rather than a command to a light
             # that is already lit. Worked out inside the lock so it sees what a
             # command queued ahead of this one settled on, and before the
             # optimistic write below, which hides whether the light was off.
             # A light whose state is unknown counts as off, and so does an
             # "on" left behind moments ago by a turn-on that showed nothing.
-            turning_on = not self._attr_is_on or self._reactivation_is_owed()
+            turning_on = (
+                again is not None
+                or not self._attr_is_on
+                or self._reactivation_is_owed()
+            )
             # A light its timer has lit is on, but the power-on below still
             # changes the controller's mode, from timer to manual.
             on_timer = not turning_on and self._on_its_timer()
@@ -1114,7 +1289,20 @@ class TrimlightLight(
             powered = False
             resumed = False
             shown = False
+            # Whether the controller had come on, and been left the time it
+            # needs, before the last commands went out. If not, it is the
+            # last command that brings it on, and the time comes after.
+            settled = False
+            self._unconfirmed = None
+            if turning_on:
+                # A request for a report in the middle of a turn-on from off
+                # leaves the strip dark, so the poll stays away until it is
+                # over.
+                self.coordinator.leave_alone(self._device_id, _QUIET_LIMIT)
             try:
+                await self._wait_until_ready()
+                if turning_on:
+                    await self._wait_for_clearance()
                 # Always power on first, even when HA already believes the
                 # light is on. That belief comes from a poll up to 30s old, or
                 # from optimistic state, so trusting it meant a plain turn_on
@@ -1125,22 +1313,46 @@ class TrimlightLight(
                 await self._power_on()
                 powered = True
                 # A turn-on then ends by activating an effect. Switching to
-                # MANUAL is not enough on its own: the cloud accepts it, but a
-                # controller has been seen to leave the strip dark until an
-                # effect was activated.
+                # MANUAL is not enough on its own: a controller that is off
+                # and has been polled loses the first command it is sent, so
+                # the power-on is the one that goes missing and the effect
+                # command is what lights the strip.
                 if resume:
                     if effect is not None:
                         resumed = True
                         shown = await self._resume(effect)
+                    if turning_on and not shown:
+                        # Nothing to show, or the effect command did not go
+                        # through. A second power-on then stands in for it:
+                        # if the first was lost, this is the one the
+                        # controller acts on.
+                        await self._power_on()
                 elif effect is not None:
+                    if turning_on and brightness is not None:
+                        await self._wake_with(effect["id"])
+                        settled = True
                     await self._activate_effect(effect, brightness)
                     shown = True
                 elif hs_color is not None:
+                    # What a plain turn-on would show, if there is anything:
+                    # the strip comes on as it last was, then takes the colour.
+                    wake = (
+                        self._effect_to_resume(True, quiet=True)[0]
+                        if turning_on
+                        else None
+                    )
+                    if wake is not None:
+                        await self._wake_with(wake["id"])
+                        settled = True
                     await self._set_color(
                         hs_color,
                         brightness
                         if brightness is not None
                         else self._attr_brightness,
+                        # With nothing to bring the strip on with first, the
+                        # save is the command the controller acts on, and the
+                        # one that shows the colour has to wait its turn.
+                        settle_before_view=turning_on and wake is None,
                     )
                     shown = True
             except TrimlightApiError as err:
@@ -1152,6 +1364,21 @@ class TrimlightLight(
                 raise HomeAssistantError(
                     f"Failed to turn on {self.entity_id}: {err}"
                 ) from err
+            finally:
+                if turning_on:
+                    self.coordinator.leave_alone(
+                        self._device_id, _QUIET_AFTER_TURN_ON
+                    )
+                    if powered and not settled:
+                        # Still coming on: whatever is sent next has to wait.
+                        self._ready_at = time.monotonic() + _WAKE_SETTLE
+
+            # The commands above can take a while to go out, and it is from
+            # the last of them that polled data is behind HA's own.
+            self._last_command_time = time.monotonic()
+            self._unconfirmed = _SentTurnOn(
+                dict(kwargs), self._last_command_time, again is not None
+            )
 
             if not shown and (turning_on or resumed):
                 # The controller was powered on from off without the strip
@@ -1192,9 +1419,13 @@ class TrimlightLight(
             snapshot = self._state_snapshot()
             self._last_command_time = time.monotonic()
             self._attr_is_on = False
+            # Whatever was last sent, off is what the light should be now.
+            self._unconfirmed = None
             self.async_write_ha_state()
 
             try:
+                # A controller still coming on from off would drop this.
+                await self._wait_until_ready()
                 await self.coordinator.api.set_switch_state(
                     self._device_id, SWITCH_STATE_OFF
                 )
@@ -1203,10 +1434,57 @@ class TrimlightLight(
                 raise HomeAssistantError(
                     f"Failed to turn off {self.entity_id}: {err}"
                 ) from err
+            self._last_command_time = time.monotonic()
 
     # ------------------------------------------------------------------ #
     # Internal command helpers                                             #
     # ------------------------------------------------------------------ #
+
+    async def _wait_until_ready(self) -> None:
+        """Wait out what is left of the time a controller needs to come on.
+
+        A controller coming on from off drops what it is sent for a few
+        seconds, so a command that follows a turn-on closely (a brightness or
+        an effect picked right after the toggle, or switching off again) is
+        held back until it will be acted on.
+        """
+        if self._ready_at is None:
+            return
+        remaining = self._ready_at - time.monotonic()
+        self._ready_at = None
+        if remaining > 0:
+            await _pause(remaining)
+
+    async def _wait_for_clearance(self) -> None:
+        """Wait until the controller was last asked to report long enough ago.
+
+        A controller that is off loses the commands sent in the seconds after
+        such a request, and every poll makes one. Looked at again after each
+        wait: a poll that was only starting had not made its request yet, and
+        the time counts from when it has. New polls are kept away meanwhile.
+        Only so many looks, so that a poll stuck on a cloud that does not
+        answer cannot hold a turn-on back for good.
+        """
+        for _ in range(_CLEARANCE_LOOKS):
+            since = self.coordinator.seconds_since_asked(self._device_id)
+            if since is None or since >= _REPORT_CLEARANCE:
+                return
+            await _pause(_REPORT_CLEARANCE - since)
+
+    async def _wake_with(self, effect_id: Any) -> None:
+        """Bring a controller on from off far enough to take a save.
+
+        For a turn-on that has to save something (a brightness, a colour)
+        before showing it. Sent straight after the power-on, the save is the
+        one command the controller acts on and the strip stays dark. So the
+        strip is first brought on showing ``effect_id``, as a plain turn-on
+        does it, and left to come on. The power-on is then sent again ahead of
+        the save, as it is ahead of every command: that is the order that was
+        measured to work.
+        """
+        await self.coordinator.api.view_effect(self._device_id, effect_id)
+        await _pause(_WAKE_SETTLE)
+        await self._power_on()
 
     async def _activate_effect(
         self, effect: dict[str, Any], brightness: int | None = None
@@ -1264,13 +1542,12 @@ class TrimlightLight(
     async def _resume(self, effect: dict[str, Any]) -> bool:
         """Re-activate ``effect`` after a plain power-on; return whether it took.
 
-        Best-effort. The power-on has already landed, and until this step
-        existed it was all a plain turn-on did, so a controller that resumes
-        on its own is lit regardless. A refusal or a timeout here must not
-        turn a turn-on that worked into one that failed: an effect deleted in
-        the Trimlight app since the last poll, or a cloud that cannot read the
-        controller's data, would otherwise break turning on altogether. The
-        warning leaves a trace for the controllers that do need this step.
+        Best-effort. A refusal or a timeout here must not by itself fail the
+        turn-on: an effect deleted in the Trimlight app since the last poll,
+        or a cloud that cannot read the controller's data, would otherwise
+        break turning on altogether. When the light was off, the caller sends
+        the power-on once more in its place, which a controller acts on and
+        then shows what it last did.
 
         Rejected credentials are not a detail to log, though: they fail the
         call, as they would at any other step.
@@ -1338,9 +1615,17 @@ class TrimlightLight(
         )
 
     async def _set_color(
-        self, hs: tuple[float, float], brightness: int
+        self,
+        hs: tuple[float, float],
+        brightness: int,
+        *,
+        settle_before_view: bool = False,
     ) -> None:
         """Save a solid-color effect on the device, then activate it.
+
+        ``settle_before_view`` is for a controller coming on from off with the
+        save as the first thing it acts on: it takes nothing else for a few
+        seconds, so the activation waits for it.
 
         The "HA Color" slot is reused from the cached id, else looked up by
         name in the device's effects list, else created — but never blind:
@@ -1413,6 +1698,8 @@ class TrimlightLight(
         # repaint the running pattern — only view_effect does. The slot id
         # stays cached if this view fails: the successful save just proved
         # the slot is valid.
+        if settle_before_view:
+            await _pause(_WAKE_SETTLE)
         await api.view_effect(self._device_id, saved_id)
         self._active_effect_name = HA_COLOR_EFFECT_NAME
         self._attr_hs_color = hs
@@ -1428,11 +1715,12 @@ class TrimlightLight(
         This alone is not a turn-on. The API documents it only as setting the
         switch state (section 5) and says nothing about what the controller
         then displays; showing a saved effect is a command of its own, "Check
-        out effect" (section 13, view_effect here). Some controllers do resume
-        the pattern they were last showing, but one has been seen to leave the
-        strip dark, with the cloud answering success, until an effect was
-        activated. A turn-on of a light that was off therefore follows this
-        with a view_effect whenever it knows what to show.
+        out effect" (section 13, view_effect here). And a controller that is
+        off, once it has been polled, does nothing with the first command it
+        is sent, with the cloud answering success all the same: measured, a
+        power-on on its own lit the strip in 0 of 18 tries. A turn-on of a
+        light that was off therefore follows this with a view_effect whenever
+        it knows what to show, and that is the command that lights the strip.
         """
         await self.coordinator.api.set_switch_state(
             self._device_id, SWITCH_STATE_MANUAL

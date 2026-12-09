@@ -415,6 +415,27 @@ class TestNotifyUpdateShadow:
         await api.notify_update_shadow("device_123")
         assert api._session.request.call_count == 1
 
+    @pytest.mark.asyncio
+    async def test_says_whether_the_cloud_took_the_request(self, api):
+        """The poll has to know whether the detail it reads next was asked for.
+
+        When the request did not go through, the detail that follows may only
+        repeat an older report, and nothing can be concluded from it about
+        what the controller has done since.
+        """
+        api._session.request = AsyncMock(
+            return_value=_mock_response({"code": 0, "desc": "success"})
+        )
+        assert await api.notify_update_shadow("device_123") is True
+
+        api._session.request = AsyncMock(
+            return_value=_mock_response({"code": 10007, "desc": "device offline"})
+        )
+        assert await api.notify_update_shadow("device_123") is False
+
+        api._session.request = AsyncMock(side_effect=TimeoutError())
+        assert await api.notify_update_shadow("device_123") is False
+
 
 class TestSaveEffect:
     """Tests for the save_effect method."""

@@ -17,6 +17,7 @@ from custom_components.trimlight.api import (
 )
 from custom_components.trimlight.const import DOMAIN
 from custom_components.trimlight.coordinator import (
+    SHADOW_SETTLE,
     TrimlightCoordinator,
     unparseable_device_data_issue_id,
 )
@@ -38,7 +39,7 @@ def api():
     """Return a mocked TrimlightApi that succeeds by default."""
     api = MagicMock(spec=TrimlightApi)
     api.get_devices = AsyncMock(return_value=[dict(LIST_ENTRY)])
-    api.notify_update_shadow = AsyncMock(return_value=None)
+    api.notify_update_shadow = AsyncMock(return_value=True)
     api.get_device = AsyncMock(return_value=dict(DETAIL))
     return api
 
@@ -98,7 +99,15 @@ async def test_detail_is_stamped_with_when_it_was_fetched(coordinator, api):
     # Patch the coordinator's own reference to the module, not the shared
     # time.monotonic the event loop runs on.
     with patch("custom_components.trimlight.coordinator.time") as time_mock:
-        time_mock.monotonic.side_effect = [100.0, 200.0]
+        # The clock moves on a hundred seconds with each device's detail.
+        now = [0.0]
+
+        async def get_device(device_id):
+            now[0] += 100.0
+            return dict(DETAIL)
+
+        time_mock.monotonic.side_effect = lambda: now[0]
+        api.get_device = AsyncMock(side_effect=get_device)
         api.get_devices = AsyncMock(
             return_value=[dict(LIST_ENTRY), {**LIST_ENTRY, "deviceId": "dev2"}]
         )
@@ -374,3 +383,203 @@ async def test_unparseable_issue_clears_on_shutdown(hass, coordinator, api):
 
     await coordinator.async_shutdown()
     assert _issue(hass) is None
+
+
+# --------------------------------------------------------------------------- #
+# Asking a controller to report, and when not to                              #
+# --------------------------------------------------------------------------- #
+
+
+class _Clock:
+    """Stands in for the ``time`` module where the coordinator reads the clock."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock():
+    """Give the coordinator a clock the test moves by hand."""
+    clock = _Clock()
+    with patch("custom_components.trimlight.coordinator.time", clock):
+        yield clock
+
+
+async def test_report_is_given_time_to_arrive(coordinator, api, pauses):
+    """The detail is read a moment after the controller is asked to report.
+
+    Read 0.4 s after the request, as every poll used to, the cloud still
+    answered with the report before it: on a real controller a light that had
+    been on for 30 s was still shown as off, and Home Assistant saw every
+    change one poll late. Read a second after the request, it was current
+    every time.
+    """
+
+    async def notify(device_id):
+        pauses.append("notify")
+        return True
+
+    async def get_device(device_id):
+        pauses.append("get")
+        return dict(DETAIL)
+
+    api.notify_update_shadow = AsyncMock(side_effect=notify)
+    api.get_device = AsyncMock(side_effect=get_device)
+    await coordinator._async_update_data()
+
+    assert pauses == ["notify", ("poll", SHADOW_SETTLE), "get"]
+    assert SHADOW_SETTLE >= 1.0
+
+
+async def test_detail_says_when_its_report_was_asked_for(coordinator, api, clock):
+    """A detail carries the earliest moment its report can have been asked for.
+
+    The light uses it to tell whether a report can already show what a command
+    did. The request takes a while to go out, and the report can describe the
+    controller at any moment from when it was sent, so the stamp is from
+    before the request.
+    """
+
+    async def notify(device_id):
+        clock.now += 2.0  # The request spends two seconds on the way.
+        return True
+
+    api.notify_update_shadow = AsyncMock(side_effect=notify)
+    data = await coordinator._async_update_data()
+    assert data[DEVICE_ID]["_asked_at"] == 1000.0
+
+
+async def test_detail_is_not_stamped_when_the_request_failed(coordinator, api, clock):
+    """Without a request that went through, the detail proves nothing new.
+
+    It may only repeat the report before it, so it is not marked as an answer
+    to anything.
+    """
+    api.notify_update_shadow = AsyncMock(return_value=False)
+    data = await coordinator._async_update_data()
+    assert "_asked_at" not in data[DEVICE_ID]
+    assert data[DEVICE_ID]["effects"][0]["name"] == "NEW YEAR"
+
+
+async def test_knows_how_long_ago_a_controller_was_asked_to_report(
+    coordinator, api, clock
+):
+    """A turn-on needs the time since the controller was last asked to report.
+
+    A controller that is off loses the commands that follow such a request
+    closely. Counted from when the request was done, the latest moment it can
+    have reached the controller.
+    """
+    assert coordinator.seconds_since_asked(DEVICE_ID) is None
+
+    async def notify(device_id):
+        clock.now += 2.0  # The request spends two seconds on the way.
+        return False  # Even a request that failed may have got through.
+
+    api.notify_update_shadow = AsyncMock(side_effect=notify)
+    await coordinator._async_update_data()
+
+    assert coordinator.seconds_since_asked(DEVICE_ID) == 0.0
+    clock.now += 5.0
+    assert coordinator.seconds_since_asked(DEVICE_ID) == 5.0
+    assert coordinator.seconds_since_asked("another device") is None
+
+
+async def test_poll_that_has_begun_counts_as_a_request_about_to_be_made(
+    coordinator, api, clock
+):
+    """From the moment a poll starts, its request to report is as good as sent.
+
+    A poll first lists the devices, and only then asks each to report. A
+    turn-on that began in between saw the last request a whole poll back,
+    went ahead, and had this poll's request land between its two commands,
+    which is the one thing that leaves the strip dark. So the time since the
+    last request reads zero from the start of a poll until the request has
+    been made, and the true time from then on, the rest of the poll included.
+    """
+    coordinator.data = await coordinator._async_update_data()
+    clock.now += 30.0
+    seen = {}
+
+    async def get_devices():
+        seen["listing devices"] = coordinator.seconds_since_asked(DEVICE_ID)
+        return [dict(LIST_ENTRY)]
+
+    async def notify(device_id):
+        seen["asking"] = coordinator.seconds_since_asked(DEVICE_ID)
+        clock.now += 0.5
+        return True
+
+    async def get_device(device_id):
+        clock.now += 1.5
+        seen["reading the detail"] = coordinator.seconds_since_asked(DEVICE_ID)
+        return dict(DETAIL)
+
+    api.get_devices = AsyncMock(side_effect=get_devices)
+    api.notify_update_shadow = AsyncMock(side_effect=notify)
+    api.get_device = AsyncMock(side_effect=get_device)
+    await coordinator._async_update_data()
+
+    assert seen == {
+        "listing devices": 0.0,
+        "asking": 0.0,
+        "reading the detail": 1.5,
+    }
+    assert coordinator.seconds_since_asked(DEVICE_ID) == 1.5
+
+
+async def test_poll_that_failed_is_no_longer_about_to_ask(coordinator, api, clock):
+    """A poll that dies listing the devices does not hold turn-ons back for good."""
+    coordinator.data = await coordinator._async_update_data()
+    clock.now += 30.0
+    api.get_devices = AsyncMock(side_effect=TrimlightApiError("502 Bad Gateway"))
+    with pytest.raises(UpdateFailed):
+        await coordinator._async_update_data()
+
+    assert coordinator.seconds_since_asked(DEVICE_ID) == 30.0
+
+
+async def test_poll_sends_nothing_while_a_controller_is_left_alone(
+    coordinator, api, clock
+):
+    """A poll that falls inside a command sequence is skipped whole.
+
+    On a real controller a request for a report between the two commands of a
+    turn-on left the strip dark. The sequences that were measured to work had
+    the cloud to themselves, so nothing is sent at all, the device list
+    included, and the data stays exactly as the poll before left it.
+    """
+    coordinator.data = await coordinator._async_update_data()
+    api.reset_mock()
+
+    coordinator.leave_alone(DEVICE_ID, 20.0)
+    clock.now += 19.0
+    assert await coordinator._async_update_data() is coordinator.data
+    assert api.mock_calls == []
+
+    clock.now += 2.0
+    data = await coordinator._async_update_data()
+    api.notify_update_shadow.assert_awaited_once_with(DEVICE_ID)
+    assert data is not coordinator.data
+
+
+async def test_leaving_alone_can_be_cut_short(coordinator, api, clock):
+    """A sequence asks for longer than it needs, then says when it is done."""
+    coordinator.data = await coordinator._async_update_data()
+    api.reset_mock()
+
+    coordinator.leave_alone(DEVICE_ID, 60.0)
+    coordinator.leave_alone(DEVICE_ID, 3.5)
+    clock.now += 4.0
+    await coordinator._async_update_data()
+    api.notify_update_shadow.assert_awaited_once_with(DEVICE_ID)
+
+
+async def test_first_poll_is_never_skipped(coordinator, api, clock):
+    """With no data yet there is nothing to keep, so the poll goes ahead."""
+    coordinator.leave_alone(DEVICE_ID, 60.0)
+    data = await coordinator._async_update_data()
+    assert data[DEVICE_ID]["effects"][0]["name"] == "NEW YEAR"

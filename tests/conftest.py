@@ -1,6 +1,6 @@
 """Shared fixtures for Trimlight Edge tests."""
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -101,7 +101,7 @@ def mock_api():
     api = MagicMock(spec=TrimlightApi)
     api.get_devices = AsyncMock(return_value=MOCK_DEVICE_LIST)
     api.get_device = AsyncMock(return_value=MOCK_DEVICE_DETAIL)
-    api.notify_update_shadow = AsyncMock(return_value=None)
+    api.notify_update_shadow = AsyncMock(return_value=True)
     api.set_switch_state = AsyncMock(return_value=None)
     api.view_effect = AsyncMock(return_value=None)
     api.save_effect = AsyncMock(return_value={"id": 99})
@@ -112,3 +112,28 @@ def mock_api():
 def mock_config_entry_data():
     """Return valid config entry data."""
     return {CONF_CLIENT_ID: "test_client_id", CONF_CLIENT_SECRET: "test_secret"}
+
+
+@pytest.fixture(autouse=True)
+def pauses():
+    """Stand in for the integration's waits so no test really sleeps.
+
+    The integration waits between commands (a controller coming on from off
+    needs seconds before it takes another) and inside a poll. Each wait is
+    recorded here instead, as ``("light" | "poll", seconds)`` in the order
+    they were asked for, so a test can check them. A test that runs its own
+    clock patches the two functions again.
+    """
+    waited: list[tuple[str, float]] = []
+
+    async def light_pause(seconds: float) -> None:
+        waited.append(("light", seconds))
+
+    async def poll_pause(seconds: float) -> None:
+        waited.append(("poll", seconds))
+
+    with (
+        patch("custom_components.trimlight.light._pause", light_pause),
+        patch("custom_components.trimlight.coordinator._pause", poll_pause),
+    ):
+        yield waited
