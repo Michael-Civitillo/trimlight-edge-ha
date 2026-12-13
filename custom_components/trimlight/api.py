@@ -47,13 +47,15 @@ class TrimlightAuthError(TrimlightApiError):
     """Raised when the API rejects the client credentials."""
 
 
-def mask_device_id(device_id: Any) -> str:
-    """Return a controller's device id shortened for logs and messages.
+def mask_id(value: Any) -> str:
+    """Return an id shortened to its last four characters.
 
-    Users paste log lines into public bug reports, so the full id stays out
-    of them. The last four characters still tell two controllers apart.
+    For a controller's device id in logs and messages, and for the account's
+    Client ID in the config entry's title. Users paste log lines into public
+    bug reports, so the full ids stay out of them. The last four characters
+    still tell two controllers, or two accounts, apart.
     """
-    text = str(device_id)
+    text = str(value)
     return "…" + text[-4:] if len(text) > 4 else text
 
 
@@ -61,7 +63,7 @@ def redact_device_ids(data: Any) -> Any:
     """Return a copy of a request body or device entry with its id masked."""
     if not isinstance(data, dict) or "deviceId" not in data:
         return data
-    return {**data, "deviceId": mask_device_id(data["deviceId"])}
+    return {**data, "deviceId": mask_id(data["deviceId"])}
 
 
 def _describe(err: Exception) -> str:

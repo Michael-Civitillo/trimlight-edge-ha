@@ -100,7 +100,10 @@ async def test_user_step_success(hass):
         await hass.async_block_till_done()
 
         assert result["type"] == FlowResultType.CREATE_ENTRY
-        assert result["title"] == "Trimlight (test_id)"
+        assert result["title"] == "Trimlight (…t_id)"
+        # Home Assistant prints the title in its own log lines, so it must
+        # not carry the whole Client ID.
+        assert VALID_INPUT[CONF_CLIENT_ID] not in result["title"]
         assert result["data"] == VALID_INPUT
 
         # Remove entry while patches are active to prevent teardown errors.
@@ -367,7 +370,7 @@ async def test_user_step_strips_pasted_whitespace(hass):
         await hass.async_block_till_done()
 
         assert result["type"] == FlowResultType.CREATE_ENTRY
-        assert result["title"] == "Trimlight (test_id)"
+        assert result["title"] == "Trimlight (…t_id)"
         assert result["data"] == VALID_INPUT
         assert result["result"].unique_id == "test_id"
         mock_api_cls.assert_called_once_with("test_id", "test_secret", ANY)

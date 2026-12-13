@@ -7,8 +7,8 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import TrimlightApi
-from .const import CONF_CLIENT_ID, CONF_CLIENT_SECRET
+from .api import TrimlightApi, mask_id
+from .const import CONF_CLIENT_ID, CONF_CLIENT_SECRET, ENTRY_TITLE
 from .coordinator import TrimlightCoordinator
 
 PLATFORMS: list[Platform] = [Platform.LIGHT]
@@ -20,9 +20,17 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: TrimlightConfigEntry
 ) -> bool:
     """Set up Trimlight Edge from a config entry."""
+    client_id = entry.data[CONF_CLIENT_ID]
+    # Entries made before the title was masked carry the whole Client ID in
+    # it. Shorten those. A title the user gave the entry is left alone.
+    if entry.title == ENTRY_TITLE.format(client_id):
+        hass.config_entries.async_update_entry(
+            entry, title=ENTRY_TITLE.format(mask_id(client_id))
+        )
+
     session = async_get_clientsession(hass)
     api = TrimlightApi(
-        entry.data[CONF_CLIENT_ID],
+        client_id,
         entry.data[CONF_CLIENT_SECRET],
         session,
     )

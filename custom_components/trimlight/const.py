@@ -5,6 +5,12 @@ DOMAIN = "trimlight"
 CONF_CLIENT_ID = "client_id"
 CONF_CLIENT_SECRET = "client_secret"
 
+# A config entry's default title; the placeholder takes the Client ID, masked.
+# Home Assistant prints entry titles in its own log lines ("Config entry '...'
+# for trimlight integration not ready yet"), and those get pasted into bug
+# reports like any other.
+ENTRY_TITLE = "Trimlight ({})"
+
 API_BASE_URL = "https://trimlight.ledhue.com/trimlight"
 
 # Where users apply for the Client ID and Client Secret this integration

@@ -30,7 +30,7 @@ from homeassistant.helpers.restore_state import (
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .api import TrimlightApiError, TrimlightAuthError, mask_device_id
+from .api import TrimlightApiError, TrimlightAuthError, mask_id
 from .const import (
     COMBINED_EFFECT_ID,
     DOMAIN,
@@ -577,7 +577,7 @@ class TrimlightLight(
         super().__init__(coordinator)
         self._device_id = device_id
         # What log lines and messages call the controller: its id, masked.
-        self._log_id = mask_device_id(device_id)
+        self._log_id = mask_id(device_id)
         self._attr_unique_id = device_id
         self._active_effect_name: str | None = None
         # The effect a light that was off when HA last restarted had been
