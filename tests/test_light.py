@@ -5,6 +5,7 @@ from datetime import datetime
 from unittest.mock import MagicMock, call, patch
 
 import pytest
+import voluptuous as vol
 from homeassistant.components.light import ATTR_BRIGHTNESS, ATTR_EFFECT, ATTR_HS_COLOR
 from homeassistant.const import (
     STATE_OFF,
@@ -28,6 +29,7 @@ from custom_components.trimlight.const import (
     EFFECT_CATEGORY_BUILTIN,
     EFFECT_CATEGORY_CUSTOM,
     HA_COLOR_EFFECT_NAME,
+    SERVICE_SHOW_PATTERN,
     UPDATE_INTERVAL,
 )
 from custom_components.trimlight.coordinator import SHADOW_SETTLE
@@ -3341,9 +3343,13 @@ def _note_commands(mock_api, timeline):
         timeline.append(("save", payload["id"], payload["brightness"]))
         return {"id": 99 if payload["id"] == -1 else payload["id"]}
 
+    async def preview_effect(device_id, payload):
+        timeline.append(("pattern", payload))
+
     mock_api.set_switch_state.side_effect = set_switch_state
     mock_api.view_effect.side_effect = view_effect
     mock_api.save_effect.side_effect = save_effect
+    mock_api.preview_effect.side_effect = preview_effect
 
 
 async def _poll(hass, coordinator, mock_api, *, switch_state, **detail):
@@ -4348,3 +4354,918 @@ async def test_turn_off_of_a_light_that_was_on_changes_nothing_about_the_next(
     clock.now += 1.0
     await _turn_on(hass, **{ATTR_EFFECT: "INDEPENDENCE DAY"})
     assert pauses == ["off", "on", ("view", 2)]
+
+
+# --------------------------------------------------------------------------- #
+# The show_pattern action: a pattern played without saving it                 #
+# --------------------------------------------------------------------------- #
+#
+# Measured on a real controller with scripts/trimlight_preview_probe.py
+# (firmware 1.17.75). A controller that is on showed every pattern it was
+# sent through the API's preview endpoint, at once: twelve of twelve. One
+# that is off showed none. "Power on, the pattern" left the strip dark 3
+# times of 3, with the pattern in the controller's report as its current
+# effect. Brought on first the way a plain turn-on does it ("power on, show
+# an effect, 7 s, power on, the pattern"), it showed the pattern 3 times of
+# 3. tests/test_measured_controller.py plays the action against a controller
+# that behaves this way; the tests here pin down each step.
+
+# The two calls the feature request gave, and what goes to the controller.
+_OWN_PATTERN = {
+    "colors": ["#FF0000", "#FFFFFF"],
+    "counts": [4, 4],
+    "mode": 1,
+    "speed": 60,
+    "brightness": 200,
+}
+_OWN_PATTERN_SENT = {
+    "category": 1,
+    "mode": 1,
+    "speed": 60,
+    "brightness": 200,
+    "pixels": [
+        {"index": 0, "count": 4, "color": 0xFF0000, "disable": False},
+        {"index": 1, "count": 4, "color": 0xFFFFFF, "disable": False},
+    ],
+}
+_BUILT_IN = {
+    "builtin": 42,
+    "pixel_len": 10,
+    "reverse": False,
+    "speed": 100,
+    "brightness": 200,
+}
+_BUILT_IN_SENT = {
+    "category": 0,
+    "mode": 42,
+    "speed": 100,
+    "brightness": 200,
+    "pixelLen": 10,
+    "reverse": False,
+}
+
+
+def _as_reported(pattern):
+    """Return a pattern as a controller that shows it reports it.
+
+    As it was sent, with no id, and the pixel list filled up to 30 entries.
+    """
+    if "pixels" not in pattern:
+        return dict(pattern)
+    pixels = [dict(entry) for entry in pattern["pixels"]]
+    pixels += [
+        {"index": i, "count": 0, "color": 0, "disable": False}
+        for i in range(len(pixels), 30)
+    ]
+    return {**pattern, "pixels": pixels}
+
+
+async def _show_pattern(hass, **fields):
+    await hass.services.async_call(
+        DOMAIN, SERVICE_SHOW_PATTERN, {"entity_id": _entity_id(), **fields},
+        blocking=True,
+    )
+
+
+def test_pattern_waits_as_long_as_the_ones_measured_to_work():
+    """The patterns that showed came 7 s after the strip was brought on."""
+    assert _WAKE_SETTLE >= 7.0
+
+
+async def test_pattern_on_a_lit_light_is_sent_at_once(hass, mock_api, pauses, clock):
+    """A light that is on gets the power-on and the pattern, and nothing else.
+
+    A controller that is on showed every pattern it was sent, whenever it
+    was sent, so there is no waiting, even straight after a poll. Nothing is
+    saved on the controller, and no saved effect is shown first.
+    """
+    coordinator = await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_pattern_lit", unique_id="test_client_id_pattern_lit",
+    )
+    await _poll(hass, coordinator, mock_api, switch_state=1)  # Moments ago.
+    pauses.clear()
+    _note_commands(mock_api, pauses)
+
+    await _show_pattern(hass, **_OWN_PATTERN)
+
+    assert pauses == ["on", ("pattern", _OWN_PATTERN_SENT)]
+    mock_api.preview_effect.assert_awaited_once_with(
+        MOCK_DEVICE_ID, _OWN_PATTERN_SENT
+    )
+    mock_api.save_effect.assert_not_called()
+    mock_api.view_effect.assert_not_called()
+    state = hass.states.get(_entity_id())
+    assert state.state == STATE_ON
+    assert state.attributes.get(ATTR_BRIGHTNESS) == 200
+
+
+async def test_built_in_animation_is_played_by_its_number(hass, mock_api):
+    """The animations a controller comes with, which no saved effect is."""
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_pattern_builtin",
+        unique_id="test_client_id_pattern_builtin",
+    )
+    await _show_pattern(hass, **_BUILT_IN)
+
+    mock_api.set_switch_state.assert_awaited_once_with(MOCK_DEVICE_ID, 1)
+    mock_api.preview_effect.assert_awaited_once_with(MOCK_DEVICE_ID, _BUILT_IN_SENT)
+    mock_api.save_effect.assert_not_called()
+    assert hass.states.get(_entity_id()).attributes.get(ATTR_BRIGHTNESS) == 200
+
+
+async def test_pattern_from_off_brings_the_strip_on_first(
+    hass, mock_api, pauses, clock
+):
+    """A light that is off is lit with what it last showed, then sent the pattern.
+
+    A controller that is off takes a pattern as its current effect and stays
+    dark: 3 times of 3, with Home Assistant showing the light on. So the
+    strip is brought on as a plain turn-on would bring it on, left the time
+    it needs, and then sent the power-on and the pattern, which is the order
+    that showed the pattern 3 times of 3.
+    """
+    await _setup_integration(
+        hass, mock_api, coordinator_data=_off(),
+        entry_id="test_entry_pattern_off", unique_id="test_client_id_pattern_off",
+    )
+    _note_commands(mock_api, pauses)
+
+    await _show_pattern(hass, **_OWN_PATTERN)
+
+    assert pauses == [
+        "on", ("view", 1),
+        ("light", _WAKE_SETTLE),
+        "on", ("pattern", _OWN_PATTERN_SENT),
+    ]
+    mock_api.save_effect.assert_not_called()
+    state = hass.states.get(_entity_id())
+    assert state.state == STATE_ON
+    assert state.attributes.get(ATTR_EFFECT) is None
+    assert state.attributes.get(ATTR_BRIGHTNESS) == 200
+
+
+async def test_pattern_from_off_with_nothing_to_bring_the_strip_on_with(
+    hass, mock_api, pauses, clock
+):
+    """With no saved effect to show first, a second power-on stands in for it.
+
+    It is then the command the controller acts on, and the strip comes on
+    with what it last showed: "power on twice, 7 s, power on, the pattern"
+    showed the pattern 2 times of 2.
+    """
+    await _setup_integration(
+        hass, mock_api, coordinator_data=_off(effects=[], currentEffect=None),
+        entry_id="test_entry_pattern_bare", unique_id="test_client_id_pattern_bare",
+    )
+    _note_commands(mock_api, pauses)
+
+    await _show_pattern(hass, **_BUILT_IN)
+
+    assert pauses == [
+        "on", "on",
+        ("light", _WAKE_SETTLE),
+        "on", ("pattern", _BUILT_IN_SENT),
+    ]
+    assert hass.states.get(_entity_id()).state == STATE_ON
+
+
+async def test_pattern_from_off_keeps_its_distance_from_the_poll(
+    hass, mock_api, pauses, clock
+):
+    """Like every turn-on from off, it waits until the last poll is far behind."""
+    coordinator = await _setup_integration(
+        hass, mock_api, coordinator_data=_off(),
+        entry_id="test_entry_pattern_clear", unique_id="test_client_id_pattern_clear",
+    )
+    await _poll(hass, coordinator, mock_api, switch_state=0)
+    clock.now += 0.5  # Two seconds after the request, with the poll's own wait.
+    pauses.clear()
+    _note_commands(mock_api, pauses)
+
+    await _show_pattern(hass, **_OWN_PATTERN)
+
+    assert pauses == [
+        ("light", _REPORT_CLEARANCE - 2.0),
+        "on", ("view", 1),
+        ("light", _WAKE_SETTLE),
+        "on", ("pattern", _OWN_PATTERN_SENT),
+    ]
+
+
+async def test_poll_stays_away_until_a_pattern_from_off_is_shown(
+    hass, mock_api, clock
+):
+    """No poll falls between bringing the strip on and its pattern, or just after."""
+    coordinator = await _setup_integration(
+        hass, mock_api, coordinator_data=_off(),
+        entry_id="test_entry_pattern_held", unique_id="test_client_id_pattern_held",
+    )
+    polls_sent = []
+
+    async def poll_comes_due(*args):
+        await coordinator.async_refresh()
+        polls_sent.append(mock_api.get_devices.await_count)
+
+    mock_api.view_effect.side_effect = poll_comes_due
+    mock_api.preview_effect.side_effect = poll_comes_due
+    await _show_pattern(hass, **_OWN_PATTERN)
+    assert polls_sent == [0, 0]
+    assert coordinator.last_update_success
+
+    clock.now += _QUIET_AFTER_TURN_ON - 0.1
+    await coordinator.async_refresh()
+    mock_api.get_devices.assert_not_awaited()
+
+    clock.now += 0.2
+    await coordinator.async_refresh()
+    mock_api.get_devices.assert_awaited_once()
+
+
+async def test_pattern_straight_after_a_turn_on_waits_for_the_controller(
+    hass, mock_api, pauses, clock
+):
+    """A pattern that closely follows a turn-on from off is held back.
+
+    A controller that has just been brought on takes no other command for a
+    few seconds, and the patterns that showed came 7 s after it was. What
+    follows a pattern from off goes out at once, though: the strip had come
+    on before the pattern was sent.
+    """
+    await _setup_integration(
+        hass, mock_api, coordinator_data=_off(),
+        entry_id="test_entry_pattern_settle",
+        unique_id="test_client_id_pattern_settle",
+    )
+    _note_commands(mock_api, pauses)
+
+    await _turn_on(hass)
+    clock.now += 2.0
+    await _show_pattern(hass, **_OWN_PATTERN)
+    assert pauses == [
+        "on", ("view", 1),
+        ("light", _WAKE_SETTLE - 2.0),
+        "on", ("pattern", _OWN_PATTERN_SENT),
+    ]
+
+    await _turn_off(hass)
+    pauses.clear()
+    await _show_pattern(hass, **_BUILT_IN)
+    await _turn_off(hass)
+    assert pauses == [
+        "on", ("view", 1),
+        ("light", _WAKE_SETTLE),
+        "on", ("pattern", _BUILT_IN_SENT),
+        "off",
+    ]
+
+
+async def test_pattern_from_off_does_not_depend_on_the_effect_it_wakes_with(
+    hass, mock_api, pauses, clock
+):
+    """A pattern is still shown when the effect shown first is refused.
+
+    That effect is Home Assistant's own choice, to bring the strip on with.
+    Deleted in the Trimlight app since the last poll, the cloud refuses it.
+    The pattern does not need it, so the turn-on carries on as it does when
+    there is nothing to show first.
+    """
+    await _setup_integration(
+        hass, mock_api, coordinator_data=_off(),
+        entry_id="test_entry_pattern_refused",
+        unique_id="test_client_id_pattern_refused",
+    )
+    _note_commands(mock_api, pauses)
+    mock_api.view_effect.side_effect = TrimlightApiError(
+        "API error 12005: The effect does not exist", code=12005
+    )
+
+    await _show_pattern(hass, **_OWN_PATTERN)
+
+    assert pauses == [
+        "on", "on",
+        ("light", _WAKE_SETTLE),
+        "on", ("pattern", _OWN_PATTERN_SENT),
+    ]
+    assert hass.states.get(_entity_id()).state == STATE_ON
+
+
+async def test_pattern_from_off_fails_when_the_cloud_does_not_answer(
+    hass, mock_api, pauses, clock
+):
+    """No answer is not a refusal: there is no telling what the controller got."""
+    await _setup_integration(
+        hass, mock_api, coordinator_data=_off(),
+        entry_id="test_entry_pattern_lost", unique_id="test_client_id_pattern_lost",
+    )
+    _note_commands(mock_api, pauses)
+    mock_api.view_effect.side_effect = TrimlightApiError("Request timed out")
+
+    with pytest.raises(HomeAssistantError, match="Failed to show the pattern on"):
+        await _show_pattern(hass, **_OWN_PATTERN)
+
+    assert pauses == ["on"]
+    mock_api.preview_effect.assert_not_awaited()
+    assert hass.states.get(_entity_id()).state == STATE_OFF
+
+
+async def test_rejected_credentials_fail_a_pattern(hass, mock_api, pauses, clock):
+    """Credentials rejected while the strip is brought on fail the call."""
+    await _setup_integration(
+        hass, mock_api, coordinator_data=_off(),
+        entry_id="test_entry_pattern_auth", unique_id="test_client_id_pattern_auth",
+    )
+    mock_api.view_effect.side_effect = TrimlightAuthError(
+        "API auth error 12001: Invalid API authentication", code=12001
+    )
+
+    with pytest.raises(HomeAssistantError, match="12001"):
+        await _show_pattern(hass, **_OWN_PATTERN)
+
+    mock_api.preview_effect.assert_not_awaited()
+
+
+async def test_pattern_that_fails_leaves_the_light_as_it_was(hass, mock_api):
+    """A pattern the cloud refuses fails the call and is not shown as showing."""
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_pattern_fails", unique_id="test_client_id_pattern_fails",
+    )
+    mock_api.preview_effect.side_effect = TrimlightApiError(
+        "API error 12999: Internal API error", code=12999
+    )
+
+    with pytest.raises(
+        HomeAssistantError,
+        match=f"Failed to show the pattern on {_entity_id()}: API error 12999",
+    ):
+        await _show_pattern(hass, **_OWN_PATTERN)
+
+    state = hass.states.get(_entity_id())
+    assert state.state == STATE_ON
+    assert state.attributes.get(ATTR_EFFECT) == "NEW YEAR"
+    assert state.attributes.get(ATTR_BRIGHTNESS) == 255
+
+
+async def test_pattern_that_fails_from_off_shows_what_the_next_poll_reports(
+    hass, mock_api, pauses, clock
+):
+    """The strip was brought on by then, and Home Assistant must not hide it.
+
+    The call fails and the light goes back to off, with nothing held over
+    what the controller says next: it is on, showing the effect it was
+    brought on with.
+    """
+    coordinator = await _setup_integration(
+        hass, mock_api, coordinator_data=_off(),
+        entry_id="test_entry_pattern_half", unique_id="test_client_id_pattern_half",
+    )
+    mock_api.preview_effect.side_effect = TrimlightApiError("502 Bad Gateway")
+
+    with pytest.raises(HomeAssistantError, match="Failed to show the pattern on"):
+        await _show_pattern(hass, **_OWN_PATTERN)
+    assert hass.states.get(_entity_id()).state == STATE_OFF
+
+    clock.now += _QUIET_AFTER_TURN_ON + 0.1
+    await _poll(hass, coordinator, mock_api, switch_state=1)
+    state = hass.states.get(_entity_id())
+    assert state.state == STATE_ON
+    assert state.attributes.get(ATTR_EFFECT) == "NEW YEAR"
+    assert state.attributes.get(ATTR_BRIGHTNESS) == 255
+
+
+async def test_call_that_names_no_pattern_sends_nothing(hass, mock_api):
+    """A call that cannot be a pattern fails before the light is touched."""
+    await _setup_integration(
+        hass, mock_api, coordinator_data=_off(),
+        entry_id="test_entry_pattern_bad", unique_id="test_client_id_pattern_bad",
+    )
+
+    with pytest.raises(ServiceValidationError, match="Give either 'colors'"):
+        await _show_pattern(hass, brightness=200)
+    with pytest.raises(ServiceValidationError, match="not both"):
+        await _show_pattern(hass, colors=["#FF0000"], builtin=42)
+    with pytest.raises(ServiceValidationError, match="one count for each colour"):
+        await _show_pattern(hass, colors=["#FF0000", "#FFFFFF"], counts=[4])
+    with pytest.raises(vol.Invalid):
+        await _show_pattern(hass, colors=[112233])
+    with pytest.raises(vol.Invalid):
+        await _show_pattern(hass, builtin=180)
+
+    mock_api.set_switch_state.assert_not_called()
+    mock_api.preview_effect.assert_not_called()
+    assert hass.states.get(_entity_id()).state == STATE_OFF
+
+
+async def test_pattern_is_not_a_light_turn_on_parameter(hass, mock_api):
+    """Only the action carries a pattern: ``light.turn_on`` takes none."""
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_pattern_only", unique_id="test_client_id_pattern_only",
+    )
+    with pytest.raises(vol.Invalid):
+        await _turn_on(hass, pattern=_OWN_PATTERN_SENT)
+    mock_api.preview_effect.assert_not_called()
+
+
+async def test_pattern_keeps_the_brightness_the_light_has(hass, mock_api):
+    """Named no brightness, a pattern is shown at the one the light is at."""
+    device = MOCK_COORDINATOR_DATA[MOCK_DEVICE_ID]
+    data = {
+        MOCK_DEVICE_ID: {
+            **device,
+            "currentEffect": {**device["currentEffect"], "brightness": 171},
+        }
+    }
+    await _setup_integration(
+        hass, mock_api, coordinator_data=data,
+        entry_id="test_entry_pattern_dim", unique_id="test_client_id_pattern_dim",
+    )
+    assert hass.states.get(_entity_id()).attributes.get(ATTR_BRIGHTNESS) == 171
+
+    await _show_pattern(hass, builtin=42)
+
+    assert mock_api.preview_effect.await_args.args[1]["brightness"] == 171
+    assert hass.states.get(_entity_id()).attributes.get(ATTR_BRIGHTNESS) == 171
+
+
+async def test_light_names_no_effect_while_a_pattern_shows(
+    hass, mock_api, pauses, clock
+):
+    """A pattern is none of the saved effects, and is not shown as one.
+
+    Not when it is sent, and not once the controller's own reports are what
+    Home Assistant shows: the controller reports the pattern as it runs it,
+    which matches nothing it has saved.
+    """
+    coordinator = await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_pattern_named", unique_id="test_client_id_pattern_named",
+    )
+    assert hass.states.get(_entity_id()).attributes.get(ATTR_EFFECT) == "NEW YEAR"
+
+    await _show_pattern(hass, **_OWN_PATTERN)
+    assert hass.states.get(_entity_id()).attributes.get(ATTR_EFFECT) is None
+
+    for current in (_as_reported(_OWN_PATTERN_SENT), _as_reported(_BUILT_IN_SENT)):
+        clock.now += _COMMAND_COOLDOWN + 1.0
+        await _poll(hass, coordinator, mock_api, switch_state=1, currentEffect=current)
+        state = hass.states.get(_entity_id())
+        assert state.state == STATE_ON
+        assert state.attributes.get(ATTR_EFFECT) is None
+        assert state.attributes.get(ATTR_BRIGHTNESS) == 200
+
+
+async def test_pattern_of_one_colour_shows_as_the_colour_of_the_light(
+    hass, mock_api, pauses, clock
+):
+    """The colour picker follows a pattern as it follows the Trimlight app.
+
+    Once the controller reports the strip in a single colour, that is the
+    colour of the light. Until then the light keeps the colour it had.
+    """
+    coordinator = await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_pattern_solid", unique_id="test_client_id_pattern_solid",
+    )
+    before = hass.states.get(_entity_id()).attributes.get(ATTR_HS_COLOR)
+
+    await _show_pattern(hass, colors=["#00FF00"], brightness=200)
+    sent = mock_api.preview_effect.await_args.args[1]
+    assert hass.states.get(_entity_id()).attributes.get(ATTR_HS_COLOR) == before
+
+    clock.now += _COMMAND_COOLDOWN + 1.0
+    await _poll(
+        hass, coordinator, mock_api, switch_state=1, currentEffect=_as_reported(sent)
+    )
+    state = hass.states.get(_entity_id())
+    assert state.attributes.get(ATTR_HS_COLOR) == (120.0, 100.0)
+    assert state.attributes.get(ATTR_EFFECT) is None
+
+
+async def test_pattern_that_is_a_saved_effect_is_named_once_it_is_reported(
+    hass, mock_api, pauses, clock
+):
+    """A pattern with the content of a saved effect is that effect.
+
+    The controller reports what it runs, and Home Assistant names it by its
+    content, as it does for an effect started from the Trimlight app. A
+    brightness then has an effect to be saved into again.
+    """
+    coordinator = await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_pattern_same", unique_id="test_client_id_pattern_same",
+    )
+    await _turn_on(hass, **{ATTR_EFFECT: "INDEPENDENCE DAY"})
+    await _show_pattern(hass, colors=["#DD6414"])  # NEW YEAR, as it is saved.
+    sent = mock_api.preview_effect.await_args.args[1]
+    assert hass.states.get(_entity_id()).attributes.get(ATTR_EFFECT) is None
+
+    clock.now += _COMMAND_COOLDOWN + 1.0
+    await _poll(
+        hass, coordinator, mock_api, switch_state=1, currentEffect=_as_reported(sent)
+    )
+    assert hass.states.get(_entity_id()).attributes.get(ATTR_EFFECT) == "NEW YEAR"
+
+    _note_commands(mock_api, pauses)
+    pauses.clear()
+    await _turn_on(hass, **{ATTR_BRIGHTNESS: 100})
+    assert pauses == ["on", ("save", 1, 100), ("view", 1)]
+
+
+async def test_brightness_alone_is_refused_while_a_pattern_shows(
+    hass, mock_api, pauses, clock
+):
+    """A brightness is saved into an effect, and a pattern is not saved.
+
+    So there is nothing to apply it to, and the slider says so. It never
+    re-saves the effect the pattern took the place of, which would put that
+    effect back on the strip. The action itself is how a pattern's
+    brightness is changed.
+    """
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_pattern_slider",
+        unique_id="test_client_id_pattern_slider",
+    )
+    await _show_pattern(hass, **_OWN_PATTERN)
+    _note_commands(mock_api, pauses)
+
+    with pytest.raises(ServiceValidationError, match="cannot tell which effect"):
+        await _turn_on(hass, **{ATTR_BRIGHTNESS: 100})
+    assert pauses == []
+    assert hass.states.get(_entity_id()).attributes.get(ATTR_BRIGHTNESS) == 200
+
+    await _show_pattern(hass, **{**_OWN_PATTERN, "brightness": 100})
+    assert pauses == ["on", ("pattern", {**_OWN_PATTERN_SENT, "brightness": 100})]
+    assert hass.states.get(_entity_id()).attributes.get(ATTR_BRIGHTNESS) == 100
+
+
+async def test_plain_turn_on_leaves_a_pattern_that_is_showing_alone(
+    hass, mock_api, pauses, clock
+):
+    """A scene or a double tap must not put a saved effect over the pattern."""
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_pattern_kept", unique_id="test_client_id_pattern_kept",
+    )
+    await _show_pattern(hass, **_OWN_PATTERN)
+    _note_commands(mock_api, pauses)
+
+    await _turn_on(hass)
+
+    assert pauses == ["on"]
+    assert hass.states.get(_entity_id()).attributes.get(ATTR_EFFECT) is None
+
+
+async def test_effect_the_pattern_replaced_comes_back_at_the_next_turn_on(
+    hass, mock_api, pauses, clock
+):
+    """Off and on again brings back the last saved effect, not the pattern.
+
+    A pattern is not saved anywhere, so it is not what a turn-on brings
+    back: that is the effect the light was showing before, as after any
+    turn-off. Another pattern in between changes nothing about that.
+    """
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_pattern_back", unique_id="test_client_id_pattern_back",
+    )
+    await _turn_on(hass, **{ATTR_EFFECT: "INDEPENDENCE DAY"})
+    await _show_pattern(hass, **_OWN_PATTERN)
+    await _show_pattern(hass, **_BUILT_IN)
+    await _turn_off(hass)
+    _note_commands(mock_api, pauses)
+
+    await _turn_on(hass)
+
+    assert pauses == ["on", ("view", 2)]
+    state = hass.states.get(_entity_id())
+    assert state.state == STATE_ON
+    assert state.attributes.get(ATTR_EFFECT) == "INDEPENDENCE DAY"
+
+
+async def test_effect_the_pattern_replaced_is_kept_across_a_restart(hass, mock_api):
+    """What is saved for a restart names the effect to bring back, not nothing."""
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_pattern_restart",
+        unique_id="test_client_id_pattern_restart",
+    )
+    await _show_pattern(hass, **_OWN_PATTERN)
+
+    saved = _entity(hass).extra_restore_state_data.as_dict()
+    assert saved["effect"] == "NEW YEAR"
+    assert saved["brightness"] == 200
+
+
+async def test_effect_or_colour_picked_over_a_pattern_works_as_ever(
+    hass, mock_api, pauses, clock
+):
+    """A pattern leaves nothing behind that the next command has to mind."""
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_pattern_over", unique_id="test_client_id_pattern_over",
+    )
+    await _show_pattern(hass, **_OWN_PATTERN)
+    _note_commands(mock_api, pauses)
+
+    await _turn_on(hass, **{ATTR_EFFECT: "INDEPENDENCE DAY", ATTR_BRIGHTNESS: 120})
+    assert pauses == ["on", ("save", 2, 120), ("view", 2)]
+    state = hass.states.get(_entity_id())
+    assert state.attributes.get(ATTR_EFFECT) == "INDEPENDENCE DAY"
+    assert state.attributes.get(ATTR_BRIGHTNESS) == 120
+
+    await _show_pattern(hass, **_BUILT_IN)
+    pauses.clear()
+    await _turn_on(hass, **{ATTR_HS_COLOR: (0.0, 100.0)})
+    assert pauses == ["on", ("save", -1, 200), ("view", 99)]
+    state = hass.states.get(_entity_id())
+    assert state.attributes.get(ATTR_EFFECT) == HA_COLOR_EFFECT_NAME
+    assert state.attributes.get(ATTR_BRIGHTNESS) == 200
+
+
+async def test_pattern_the_controller_did_not_take_is_sent_once_more(
+    hass, mock_api, pauses, clock, caplog
+):
+    """A report of "off" after a pattern sends it again, as a turn-on from off.
+
+    Home Assistant took the light for on and sent the pattern at once, but
+    the controller was off: switched off in the Trimlight app since the last
+    poll, say. A controller that is off does not show a pattern, and the
+    cloud answers success all the same. The report shows it, and the second
+    try brings the strip on first.
+    """
+    coordinator = await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_pattern_again", unique_id="test_client_id_pattern_again",
+    )
+    _note_commands(mock_api, pauses)
+    await _show_pattern(hass, **_OWN_PATTERN)
+    assert pauses == ["on", ("pattern", _OWN_PATTERN_SENT)]
+    pauses.clear()
+
+    clock.now += _CONFIRM_AFTER
+    await _poll(hass, coordinator, mock_api, switch_state=0)
+
+    assert pauses == [
+        ("poll", SHADOW_SETTLE),
+        # Clear of the poll that brought the report.
+        ("light", _REPORT_CLEARANCE - SHADOW_SETTLE),
+        "on", ("view", 1),
+        ("light", _WAKE_SETTLE),
+        "on", ("pattern", _OWN_PATTERN_SENT),
+    ]
+    assert "Sending the turn-on again" in caplog.text
+    state = hass.states.get(_entity_id())
+    assert state.state == STATE_ON
+    assert state.attributes.get(ATTR_EFFECT) is None
+    assert state.attributes.get(ATTR_BRIGHTNESS) == 200
+
+    # One more try, not a loop.
+    pauses.clear()
+    clock.now += _CONFIRM_AFTER
+    await _poll(hass, coordinator, mock_api, switch_state=0)
+    assert pauses == [("poll", SHADOW_SETTLE)]
+    assert hass.states.get(_entity_id()).state == STATE_OFF
+
+
+async def test_pattern_the_controller_took_is_left_at_that(
+    hass, mock_api, pauses, clock
+):
+    """A report of "on" settles a pattern, and nothing more is sent."""
+    coordinator = await _setup_integration(
+        hass, mock_api, coordinator_data=_off(),
+        entry_id="test_entry_pattern_took", unique_id="test_client_id_pattern_took",
+    )
+    _note_commands(mock_api, pauses)
+    await _show_pattern(hass, **_OWN_PATTERN)
+    pauses.clear()
+
+    clock.now += _CONFIRM_AFTER
+    await _poll(
+        hass, coordinator, mock_api, switch_state=1,
+        currentEffect=_as_reported(_OWN_PATTERN_SENT),
+    )
+
+    assert pauses == [("poll", SHADOW_SETTLE)]
+    assert _entity(hass)._unconfirmed is None
+    assert hass.states.get(_entity_id()).state == STATE_ON
+
+
+async def test_pattern_while_the_timer_has_the_light_lit(hass, mock_api, pauses, clock):
+    """A light its timer has lit is sent its pattern as one that is off is.
+
+    The power-on takes the controller off its timer, and a pattern sent
+    straight after that was not among the sequences tried. So the strip is
+    told again what it is showing and left to settle, which is the order a
+    controller was measured to take a pattern in.
+    """
+    data = _timer_device([_daily_entry((18, 0), (23, 0))])
+    with patch(
+        "custom_components.trimlight.light.dt_util.now", return_value=_MONDAY
+    ):
+        await _setup_integration(
+            hass, mock_api, coordinator_data=data,
+            entry_id="test_entry_pattern_timer_lit",
+            unique_id="test_client_id_pattern_timer_lit",
+        )
+        assert hass.states.get(_entity_id()).state == STATE_ON
+        _note_commands(mock_api, pauses)
+
+        await _show_pattern(hass, **_OWN_PATTERN)
+
+    assert pauses == [
+        "on", ("view", 1),
+        ("light", _WAKE_SETTLE),
+        "on", ("pattern", _OWN_PATTERN_SENT),
+    ]
+    assert hass.states.get(_entity_id()).state == STATE_ON
+
+
+async def test_pattern_for_a_timer_lit_light_keeps_its_distance_from_the_poll(
+    hass, mock_api, pauses, clock
+):
+    """Sent as to a light that is off, it waits for the last poll to be far behind."""
+    daily = [_daily_entry((18, 0), (23, 0))]
+    with patch(
+        "custom_components.trimlight.light.dt_util.now", return_value=_MONDAY
+    ):
+        coordinator = await _setup_integration(
+            hass, mock_api, coordinator_data=_timer_device(daily),
+            entry_id="test_entry_pattern_timer_clear",
+            unique_id="test_client_id_pattern_timer_clear",
+        )
+        await _poll(hass, coordinator, mock_api, switch_state=2, daily=daily)
+        assert hass.states.get(_entity_id()).state == STATE_ON
+        clock.now += 0.5  # Two seconds after the request, with the poll's own wait.
+        pauses.clear()
+        _note_commands(mock_api, pauses)
+
+        await _show_pattern(hass, **_OWN_PATTERN)
+
+    assert pauses == [
+        ("light", _REPORT_CLEARANCE - 2.0),
+        "on", ("view", 1),
+        ("light", _WAKE_SETTLE),
+        "on", ("pattern", _OWN_PATTERN_SENT),
+    ]
+
+
+async def test_poll_stays_away_until_a_pattern_for_a_timer_lit_light_is_shown(
+    hass, mock_api, clock
+):
+    """No poll falls between taking the controller off its timer and the pattern."""
+    with patch(
+        "custom_components.trimlight.light.dt_util.now", return_value=_MONDAY
+    ):
+        coordinator = await _setup_integration(
+            hass, mock_api,
+            coordinator_data=_timer_device([_daily_entry((18, 0), (23, 0))]),
+            entry_id="test_entry_pattern_timer_held",
+            unique_id="test_client_id_pattern_timer_held",
+        )
+        polls_sent = []
+
+        async def poll_comes_due(*args):
+            await coordinator.async_refresh()
+            polls_sent.append(mock_api.get_devices.await_count)
+
+        mock_api.view_effect.side_effect = poll_comes_due
+        mock_api.preview_effect.side_effect = poll_comes_due
+        await _show_pattern(hass, **_OWN_PATTERN)
+
+    assert polls_sent == [0, 0]
+    assert coordinator.last_update_success
+
+
+async def test_second_pattern_for_a_light_taken_off_its_timer_is_sent_at_once(
+    hass, mock_api, pauses, clock
+):
+    """Once a pattern has taken the controller off its timer, the next is not held.
+
+    The controller is in manual mode and lit by then, which is how it was
+    measured to show every pattern it was sent.
+    """
+    with patch(
+        "custom_components.trimlight.light.dt_util.now", return_value=_MONDAY
+    ):
+        await _setup_integration(
+            hass, mock_api,
+            coordinator_data=_timer_device([_daily_entry((18, 0), (23, 0))]),
+            entry_id="test_entry_pattern_timer_twice",
+            unique_id="test_client_id_pattern_timer_twice",
+        )
+        await _show_pattern(hass, **_OWN_PATTERN)
+        pauses.clear()
+        _note_commands(mock_api, pauses)
+
+        await _show_pattern(hass, **_BUILT_IN)
+
+    assert pauses == ["on", ("pattern", _BUILT_IN_SENT)]
+
+
+async def test_pattern_that_fails_on_a_timer_lit_light_leaves_it_shown_as_it_was(
+    hass, mock_api, pauses, clock
+):
+    """The call fails, and the light still shows as its timer has it.
+
+    The controller is off its timer by then, so the turn-on that follows
+    is sent as one from off: the strip is told again what to show.
+    """
+    with patch(
+        "custom_components.trimlight.light.dt_util.now", return_value=_MONDAY
+    ):
+        await _setup_integration(
+            hass, mock_api,
+            coordinator_data=_timer_device([_daily_entry((18, 0), (23, 0))]),
+            entry_id="test_entry_pattern_timer_fails",
+            unique_id="test_client_id_pattern_timer_fails",
+        )
+        mock_api.preview_effect.side_effect = TrimlightApiError("502 Bad Gateway")
+
+        with pytest.raises(HomeAssistantError, match="Failed to show the pattern on"):
+            await _show_pattern(hass, **{**_OWN_PATTERN, "brightness": 40})
+
+        state = hass.states.get(_entity_id())
+        assert state.state == STATE_ON
+        assert state.attributes.get(ATTR_EFFECT) == "NEW YEAR"
+        assert state.attributes.get(ATTR_BRIGHTNESS) == 255
+
+        pauses.clear()
+        _note_commands(mock_api, pauses)
+        await hass.services.async_call(
+            "light", "turn_on", {"entity_id": _entity_id()}, blocking=True
+        )
+
+    assert pauses == ["on", ("view", 1)]
+
+
+async def test_pattern_while_the_timer_has_the_light_dark(hass, mock_api, pauses, clock):
+    """A light its timer has dark is brought on like one that is off.
+
+    Measured: a controller on its timer, with the lights off by its
+    schedule, took a pattern as its current effect and stayed dark, still
+    on its timer. It lit when it was powered on and shown an effect.
+    """
+    data = _timer_device([_daily_entry((18, 0), (23, 0))])
+    with patch(
+        "custom_components.trimlight.light.dt_util.now",
+        return_value=_MONDAY.replace(hour=10),
+    ):
+        await _setup_integration(
+            hass, mock_api, coordinator_data=data,
+            entry_id="test_entry_pattern_timer_dark",
+            unique_id="test_client_id_pattern_timer_dark",
+        )
+        assert hass.states.get(_entity_id()).state == STATE_OFF
+        _note_commands(mock_api, pauses)
+
+        await _show_pattern(hass, **_OWN_PATTERN)
+
+    assert pauses == [
+        "on", ("view", 1),
+        ("light", _WAKE_SETTLE),
+        "on", ("pattern", _OWN_PATTERN_SENT),
+    ]
+    assert hass.states.get(_entity_id()).state == STATE_ON
+
+
+async def test_show_pattern_reaches_the_lights_of_every_account(hass, mock_api):
+    """The action is registered once, and finds each account's lights."""
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_pattern_first", unique_id="test_client_id_pattern_first",
+    )
+    other_id = "device_xyz789"
+    other = {
+        other_id: {
+            **MOCK_COORDINATOR_DATA[MOCK_DEVICE_ID],
+            "deviceId": other_id,
+            "name": "Back Yard",
+        }
+    }
+    await _setup_integration(
+        hass, mock_api, coordinator_data=other,
+        entry_id="test_entry_pattern_second",
+        unique_id="test_client_id_pattern_second",
+    )
+    assert hass.services.has_service(DOMAIN, SERVICE_SHOW_PATTERN)
+
+    await hass.services.async_call(
+        DOMAIN, SERVICE_SHOW_PATTERN,
+        {"entity_id": "light.back_yard", **_BUILT_IN},
+        blocking=True,
+    )
+    mock_api.preview_effect.assert_awaited_once_with(other_id, _BUILT_IN_SENT)
+
+    mock_api.preview_effect.reset_mock()
+    await hass.services.async_call(
+        DOMAIN, SERVICE_SHOW_PATTERN,
+        {"entity_id": [_entity_id(), "light.back_yard"], **_OWN_PATTERN},
+        blocking=True,
+    )
+    assert sorted(call.args[0] for call in mock_api.preview_effect.await_args_list) == [
+        MOCK_DEVICE_ID, other_id,
+    ]

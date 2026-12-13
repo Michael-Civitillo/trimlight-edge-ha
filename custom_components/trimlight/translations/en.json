@@ -33,5 +33,68 @@
       "title": "Trimlight cannot read the data stored on {device_name}",
       "description": "The Trimlight cloud reports that it cannot parse the data stored on **{device_name}** (API error 12006), so Home Assistant cannot load its effect list, brightness, or timer schedule. Turning the light on and off still works.\n\nThis comes from what is saved on the controller, not from Home Assistant. Users have fixed it by opening the Trimlight app and checking the device's saved effects for duplicates (two effects with the same name) or names with unusual characters or trailing spaces, then renaming or deleting those effects and re-syncing the device. Deleting the **{color_effect}** effect is safe: Home Assistant recreates it the next time you pick a color.\n\nThis issue clears itself once the device's data loads again."
     }
+  },
+  "services": {
+    "show_pattern": {
+      "name": "Show pattern",
+      "description": "Plays a pattern on the lights without saving it on the controller. Give either colors, for a pattern of your own, or one of the built-in animations.",
+      "fields": {
+        "colors": {
+          "name": "Colors",
+          "description": "Up to 30 colors, each as a hex string like \"#FF0000\" or as a list of red, green and blue. The run of colors repeats along the strip."
+        },
+        "counts": {
+          "name": "Bulbs per color",
+          "description": "How many bulbs each color gets, from 1 to 60: one number for each color, in the same order. Left out, every color gets one bulb."
+        },
+        "mode": {
+          "name": "Mode",
+          "description": "How a pattern of your own moves. In YAML, give its number, from 0 to 16. Left out, the pattern stands still."
+        },
+        "builtin": {
+          "name": "Built-in animation",
+          "description": "The number of one of the controller's built-in animations, from 0 to 179, in place of colors. The integration's README lists them."
+        },
+        "pixel_len": {
+          "name": "Pixel length",
+          "description": "For a built-in animation: its pixel length, from 1 to 90. Left out, it is 10."
+        },
+        "reverse": {
+          "name": "Reverse",
+          "description": "For a built-in animation: run it in the other direction."
+        },
+        "speed": {
+          "name": "Speed",
+          "description": "How fast the pattern moves, from 0 to 255. Left out, it is 127."
+        },
+        "brightness": {
+          "name": "Brightness",
+          "description": "The brightness of the pattern, from 1 to 255. Left out, the light keeps the brightness it has."
+        }
+      }
+    }
+  },
+  "selector": {
+    "pattern_mode": {
+      "options": {
+        "0": "Static (0)",
+        "1": "Chase forward (1)",
+        "2": "Chase backward (2)",
+        "3": "Chase middle to out (3)",
+        "4": "Chase out to middle (4)",
+        "5": "Stars (5)",
+        "6": "Breath (6)",
+        "7": "Comet forward (7)",
+        "8": "Comet backward (8)",
+        "9": "Comet middle to out (9)",
+        "10": "Comet out to middle (10)",
+        "11": "Wave forward (11)",
+        "12": "Wave backward (12)",
+        "13": "Wave middle to out (13)",
+        "14": "Wave out to middle (14)",
+        "15": "Strobe (15)",
+        "16": "Solid fade (16)"
+      }
+    }
   }
 }

@@ -17,6 +17,7 @@ This connects to the Trimlight cloud API and exposes each of your controllers as
 - 🎨 **Color picker** — pick any color and it applies as a solid static effect
 - 🔆 Adjust **brightness**
 - 🌈 Switch between any **effects saved on the device** (up to 60)
+- 🎆 **Play a pattern without saving it** — your own colors, or any of the controller's 180 built-in animations, with the [`trimlight.show_pattern`](#-play-a-pattern-without-saving-it) action
 - 🔍 All your devices show up automatically — no manual configuration per device
 - ⚡ Lights show as unavailable in HA when the controller goes offline
 
@@ -75,6 +76,131 @@ Turning a light on from off switches the controller to manual mode and then tell
 A light its Trimlight timer has lit is also told again what to show, since turning it on from HA takes the controller off its timer.
 
 Authentication uses the official HMAC-SHA256 token scheme from the Trimlight V2 API docs.
+
+---
+
+## 🎆 Play a Pattern Without Saving It
+
+The `trimlight.show_pattern` action plays a pattern on a light straight from the values you give it. Nothing is saved on the controller, so it takes up none of the 60 effect slots, and any of the controller's 180 built-in animations can be played without saving it as an effect first. You'll find the action in the automation editor and under **Developer Tools → Actions**.
+
+A pattern of your own is a run of colors, with a number of bulbs for each, that repeats along the strip:
+
+```yaml
+action: trimlight.show_pattern
+target:
+  entity_id: light.front_house
+data:
+  colors: ["#FF0000", "#FFFFFF"]
+  counts: [4, 4]
+  mode: 1
+  speed: 60
+  brightness: 200
+```
+
+Or play one of the built-in animations by its number:
+
+```yaml
+action: trimlight.show_pattern
+target:
+  entity_id: light.front_house
+data:
+  builtin: 42
+  pixel_len: 10
+  reverse: false
+  speed: 100
+  brightness: 200
+```
+
+Give either `colors` or `builtin`, not both.
+
+| Field | Goes with | What it takes | If you leave it out |
+|---|---|---|---|
+| `colors` | your own pattern | 1 to 30 colors, each `"#RRGGBB"` (in quotes) or `[red, green, blue]` | — |
+| `counts` | `colors` | bulbs for each color, 1 to 60, one number per color | 1 bulb each |
+| `mode` | `colors` | how the pattern moves, 0 to 16 (listed below) | 0, static |
+| `builtin` | a built-in animation | its number, 0 to 179 (listed below) | — |
+| `pixel_len` | `builtin` | the animation's pixel length, 1 to 90 | 10 |
+| `reverse` | `builtin` | `true` to run it the other way | `false` |
+| `speed` | both | 0 to 255 | 127 |
+| `brightness` | both | 1 to 255 | the brightness the light has |
+
+Modes for a pattern of your own: 0 static · 1 chase forward · 2 chase backward · 3 chase middle to out · 4 chase out to middle · 5 stars · 6 breath · 7 comet forward · 8 comet backward · 9 comet middle to out · 10 comet out to middle · 11 wave forward · 12 wave backward · 13 wave middle to out · 14 wave out to middle · 15 strobe · 16 solid fade.
+
+<details>
+<summary>The 180 built-in animations, by number</summary>
+
+| # | Animation | # | Animation | # | Animation |
+|---|---|---|---|---|---|
+| 0 | Rainbow Gradual Chase | 60 | Yellow Cyan Wave | 120 | Blue White Gradual Snake |
+| 1 | Rainbow Comet | 61 | Yellow Purple Wave | 121 | Yellow Cyan Gradual Snake |
+| 2 | Rainbow Segment | 62 | Yellow White Wave | 122 | Yellow Purple Gradual Snake |
+| 3 | Rainbow Wave | 63 | Cyan Purple Wave | 123 | Yellow White Gradual Snake |
+| 4 | Rainbow Meteor | 64 | Cyan White Wave | 124 | Cyan Purple Gradual Snake |
+| 5 | Rainbow Gradual | 65 | Purple White Wave | 125 | Cyan White Gradual Snake |
+| 6 | Rainbow Jump | 66 | Red Dot Pulse | 126 | Purple White Gradual Snake |
+| 7 | Rainbow Stars | 67 | Green Dot Pulse | 127 | Red White Blank Snake |
+| 8 | Rainbow Fade In Out | 68 | Blue Dot Pulse | 128 | Green White Blank Snake |
+| 9 | Rainbow Spin | 69 | Yellow Dot Pulse | 129 | Blue White Blank Snake |
+| 10 | Red Stacking | 70 | Cyan Dot Pulse | 130 | Yellow White Blank Snake |
+| 11 | Green Stacking | 71 | Purple Dot Pulse | 131 | Cyan White Blank Snake |
+| 12 | Blue Stacking | 72 | White Dot Pulse | 132 | Purple White Blank Snake |
+| 13 | Yellow Stacking | 73 | Red Green Blank Pulse | 133 | Green Yellow White Snake |
+| 14 | Cyan Stacking | 74 | Green Blue Blank Pulse | 134 | Red Green White Snake |
+| 15 | Purple Stacking | 75 | Blue Yellow Blank Pulse | 135 | Red Yellow Snake |
+| 16 | White Stacking | 76 | Yellow Cyan Blank Pulse | 136 | Red White Snake |
+| 17 | Full Color Stack | 77 | Cyan Purple Blank Pulse | 137 | Green White Snake |
+| 18 | Red to Green Stack | 78 | Purple White Blank Pulse | 138 | Red Stars |
+| 19 | Green to Blue Stack | 79 | Red with Purple Pulse | 139 | Green Stars |
+| 20 | Blue to Yellow Stack | 80 | Green with Cyan Pulse | 140 | Blue Stars |
+| 21 | Yellow to Cyan Stack | 81 | Blue with Yellow Pulse | 141 | Yellow Stars |
+| 22 | Cyan to Purple Stack | 82 | Yellow with Blue Pulse | 142 | Cyan Stars |
+| 23 | Purple to White Stack | 83 | Cyan with Green Pulse | 143 | Purple Stars |
+| 24 | Red Comet | 84 | Purple with Purple Pulse | 144 | White Stars |
+| 25 | Green Comet | 85 | Red Comet Spin | 145 | Red Background Stars |
+| 26 | Blue Comet | 86 | Green Comet Spin | 146 | Green Background Stars |
+| 27 | Yellow Comet | 87 | Blue Comet Spin | 147 | Blue Background Stars |
+| 28 | Cyan Comet | 88 | Yellow Comet Spin | 148 | Yellow Background Stars |
+| 29 | Purple Comet | 89 | Cyan Comet Spin | 149 | Cyan Background Stars |
+| 30 | White Comet | 90 | Purple Comet Spin | 150 | Purple Background Stars |
+| 31 | Red Meteor | 91 | White Comet Spin | 151 | Red White Background Stars |
+| 32 | Green Meteor | 92 | Red Dot Spin | 152 | Green White Background Stars |
+| 33 | Blue Meteor | 93 | Green Dot Spin | 153 | Blue White Background Stars |
+| 34 | Yellow Meteor | 94 | Blue Dot Spin | 154 | Yellow White Background Stars |
+| 35 | Cyan Meteor | 95 | Yellow Dot Spin | 155 | Cyan White Background Stars |
+| 36 | Purple Meteor | 96 | Cyan Dot Spin | 156 | Purple White Background Stars |
+| 37 | White Meteor | 97 | Purple Dot Spin | 157 | White White Background Stars |
+| 38 | Red Wave | 98 | White Dot Spin | 158 | Red Breath |
+| 39 | Green Wave | 99 | Red Segment Spin | 159 | Green Breath |
+| 40 | Blue Wave | 100 | Green Segment Spin | 160 | Blue Breath |
+| 41 | Yellow Wave | 101 | Blue Segment Spin | 161 | Yellow Breath |
+| 42 | Cyan Wave | 102 | Yellow Segment Spin | 162 | Cyan Breath |
+| 43 | Purple Wave | 103 | Cyan Segment Spin | 163 | Purple Breath |
+| 44 | White Wave | 104 | Purple Segment Spin | 164 | White Breath |
+| 45 | Red Green Wave | 105 | White Segment Spin | 165 | Red Yellow Fire |
+| 46 | Red Blue Wave | 106 | Red Green Gradual Snake | 166 | Red Purple Fire |
+| 47 | Red Yellow Wave | 107 | Red Blue Gradual Snake | 167 | Green Yellow Fire |
+| 48 | Red Cyan Wave | 108 | Red Yellow Gradual Snake | 168 | Green Cyan Fire |
+| 49 | Red Purple Wave | 109 | Red Cyan Gradual Snake | 169 | Blue Purple Fire |
+| 50 | Red White Wave | 110 | Red Purple Gradual Snake | 170 | Blue Cyan Fire |
+| 51 | Green Blue Wave | 111 | Red White Gradual Snake | 171 | Red Strobe |
+| 52 | Green Yellow Wave | 112 | Green Blue Gradual Snake | 172 | Green Strobe |
+| 53 | Green Cyan Wave | 113 | Green Yellow Gradual Snake | 173 | Blue Strobe |
+| 54 | Green Purple Wave | 114 | Green Cyan Gradual Snake | 174 | Yellow Strobe |
+| 55 | Green White Wave | 115 | Green Purple Gradual Snake | 175 | Cyan Strobe |
+| 56 | Blue Yellow Wave | 116 | Green White Gradual Snake | 176 | Purple Strobe |
+| 57 | Blue Cyan Wave | 117 | Blue Yellow Gradual Snake | 177 | White Strobe |
+| 58 | Blue Purple Wave | 118 | Blue Cyan Gradual Snake | 178 | Red Blue White Strobe |
+| 59 | Blue White Wave | 119 | Blue Purple Gradual Snake | 179 | Full Color Strobe |
+
+</details>
+
+Good to know:
+
+- **The pattern isn't saved.** The light shows no effect name while it plays. Once the light has been off, turning it on brings back the last saved effect; run the action again to get the pattern back.
+- **Brightness goes through the action.** The brightness slider can't dim a pattern, because HA sets a brightness by saving it into an effect and there is no effect here. HA says so instead of guessing. Run the action again with another `brightness`.
+- **A light that is off, or on its Trimlight timer, takes ten to twenty seconds.** A controller that is off takes a pattern without lighting up, so the strip is first brought on with the effect it last showed and gets the pattern about nine seconds later, after any wait to keep clear of a poll (see How It Works). A light its timer has lit is handled the same way, because the action takes the controller off its timer first. A light that is already on in manual mode shows the pattern at once. An automation waits for the action to finish, as it does for `light.turn_on`.
+- **It takes the controller off its timer**, like every turn-on from HA, until you select Timer again in the Trimlight app.
+- **More than 60 bulbs of one color:** list the color twice.
 
 ---
 
@@ -161,6 +287,8 @@ python3 trimlight_lab.py --quick
 ```
 
 It needs Python 3.9 or newer and nothing else, and asks for your Client ID and Client Secret (they are never written to disk). The quick run takes two to three hours; the lights switch on and off throughout, and the integration should be disabled meanwhile so its polling stays out of the results. When it ends it puts back what it changed, names anything it couldn't, and leaves a zip of its records you can attach to an issue.
+
+[`scripts/trimlight_preview_probe.py`](scripts/trimlight_preview_probe.py) does the same for `trimlight.show_pattern`, whose behaviour was measured with it: about 25 minutes, run the same way, on what your controller does with a pattern that isn't saved.
 
 ---
 
