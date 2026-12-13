@@ -34,7 +34,7 @@ sent again when it is not there. Whatever could not be put back is named at
 the end, with the --cleanup command that finishes the job.
 
 Everything it sees goes into a new folder next to where it was started: a
-readable report.md, and a zip of the raw records to send back.
+readable report.md, and a zip of the raw records to attach to an issue.
 """
 
 from __future__ import annotations
@@ -4215,7 +4215,7 @@ def real_run(args):
     say("=" * 72)
     say("Report:        %s" % os.path.join(run_dir, "report.md"))
     if archive:
-        say("Send this:     %s" % archive)
+        say("Attach this:   %s" % archive)
     if lab.state.get("stopped"):
         say("Continue it:   python3 %s --resume %s" % (sys.argv[0], run_dir))
     say("Now re-enable the Trimlight integration in Home Assistant.")
