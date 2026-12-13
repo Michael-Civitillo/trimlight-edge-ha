@@ -7,19 +7,25 @@ on:
 permissions:
   contents: read
 
+# The other workflows pin their actions to commit SHAs. The two validators
+# below stay on the branches their projects say to track: each is a thin
+# wrapper that runs a floating official image (ghcr.io/home-assistant/hassfest,
+# ghcr.io/hacs/action:main), so a pin would not freeze what runs, and the jobs
+# hold only a read-only token.
+
 jobs:
   hassfest:
     name: Hassfest
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: home-assistant/actions/hassfest@master
 
   hacs-validation:
     name: HACS Validation
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: hacs/action@main
         with:
           category: integration
