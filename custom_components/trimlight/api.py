@@ -47,6 +47,23 @@ class TrimlightAuthError(TrimlightApiError):
     """Raised when the API rejects the client credentials."""
 
 
+def mask_device_id(device_id: Any) -> str:
+    """Return a controller's device id shortened for logs and messages.
+
+    Users paste log lines into public bug reports, so the full id stays out
+    of them. The last four characters still tell two controllers apart.
+    """
+    text = str(device_id)
+    return "…" + text[-4:] if len(text) > 4 else text
+
+
+def redact_device_ids(data: Any) -> Any:
+    """Return a copy of a request body or device entry with its id masked."""
+    if not isinstance(data, dict) or "deviceId" not in data:
+        return data
+    return {**data, "deviceId": mask_device_id(data["deviceId"])}
+
+
 def _describe(err: Exception) -> str:
     """Return a readable description of a transport error.
 
@@ -175,9 +192,15 @@ class TrimlightApi:
         # The cloud can answer a command with success while the controller does
         # nothing visible, so a trace of what was sent, and how it was answered,
         # is the only way to tell that apart from a command never being sent.
-        # The body carries no credentials: those travel in the headers.
+        # The body carries no credentials: those travel in the headers. Its
+        # device id is masked like every other log line's.
         _LOGGER.debug(
-            "%s %s %s -> code %s (%s)", method, path, data, code, result.get("desc")
+            "%s %s %s -> code %s (%s)",
+            method,
+            path,
+            redact_device_ids(data),
+            code,
+            result.get("desc"),
         )
         if code in API_AUTH_ERROR_CODES:
             raise TrimlightAuthError(

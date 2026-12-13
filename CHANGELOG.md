@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- Log lines and error messages now name a controller by the last four characters of its device id (for example `…4e2a`) instead of the whole id, so a log pasted into a bug report no longer carries it. Debug logging of request bodies and device entries masks the id the same way. Device ids stored by Home Assistant are unchanged.
+
 ## [1.4.1] - 2026-12-09
 
 These fixes come from measurements on a real controller (firmware 1.17.75). `scripts/trimlight_lab.py` sent it timed sequences of commands directly, 161 of them over eight hours, and recorded what the strip did after each. A controller that is on did everything it was sent. One that is off, and has been asked for its state the way Home Assistant asks every 30 seconds, did not: it lost what it was sent in the seconds after that request, did nothing with the next command it received, acted on the one after that, and then took no other for about five seconds. The cloud answered "success" to every one of them.

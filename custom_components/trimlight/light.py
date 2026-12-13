@@ -30,7 +30,7 @@ from homeassistant.helpers.restore_state import (
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .api import TrimlightApiError, TrimlightAuthError
+from .api import TrimlightApiError, TrimlightAuthError, mask_device_id
 from .const import (
     COMBINED_EFFECT_ID,
     DOMAIN,
@@ -576,6 +576,8 @@ class TrimlightLight(
     ) -> None:
         super().__init__(coordinator)
         self._device_id = device_id
+        # What log lines and messages call the controller: its id, masked.
+        self._log_id = mask_device_id(device_id)
         self._attr_unique_id = device_id
         self._active_effect_name: str | None = None
         # The effect a light that was off when HA last restarted had been
@@ -864,7 +866,7 @@ class TrimlightLight(
             _LOGGER.info(
                 "Home Assistant does not know which effect %s was last showing;"
                 " picked '%s' from %s to turn it on with",
-                self._device_id,
+                self._log_id,
                 effect["name"],
                 source,
             )
@@ -1099,7 +1101,7 @@ class TrimlightLight(
             _LOGGER.warning(
                 "%s still reports it is off %d s after Home Assistant sent"
                 " the turn-on a second time. Showing it as off",
-                self._device_id,
+                self._log_id,
                 waited,
             )
             return
@@ -1107,13 +1109,13 @@ class TrimlightLight(
             "%s reports it is off %d s after Home Assistant turned it on, so"
             " the controller did not act on the command. Sending the turn-on"
             " again",
-            self._device_id,
+            self._log_id,
             waited,
         )
         self._retry_task = self.coordinator.config_entry.async_create_background_task(
             self.hass,
             self._async_turn_on_again(sent),
-            name=f"trimlight turn-on retry {self._device_id}",
+            name=f"trimlight turn-on retry {self._log_id}",
         )
 
     async def _async_turn_on_again(self, sent: _SentTurnOn) -> None:
@@ -1124,7 +1126,7 @@ class TrimlightLight(
             # Nobody is waiting on this call, so the log is where it can go.
             _LOGGER.warning(
                 "The second try at turning on %s ended with: %s",
-                self._device_id,
+                self._log_id,
                 err,
             )
         finally:
@@ -1196,7 +1198,7 @@ class TrimlightLight(
         brightness: int | None = kwargs.get(ATTR_BRIGHTNESS)
         plain = effect_name is None and hs_color is None and brightness is None
 
-        _LOGGER.debug("turn_on on %s — kwargs: %s", self._device_id, kwargs)
+        _LOGGER.debug("turn_on on %s — kwargs: %s", self._log_id, kwargs)
 
         # Validate before the optimistic write so a bad effect name fails the
         # service call without flipping the entity on.
@@ -1206,12 +1208,12 @@ class TrimlightLight(
             if effect is None or effect.get("id") is None:
                 raise ServiceValidationError(
                     f"Effect '{effect_name}' not found on device"
-                    f" {self._device_id}"
+                    f" {self._log_id}"
                 )
             if hs_color is not None:
                 _LOGGER.debug(
                     "Ignoring hs_color on %s: effect '%s' takes precedence",
-                    self._device_id,
+                    self._log_id,
                     effect_name,
                 )
                 hs_color = None
@@ -1377,7 +1379,7 @@ class TrimlightLight(
                             _LOGGER.debug(
                                 "Could not bring %s on with '%s' ahead of its"
                                 " colour: %s",
-                                self._device_id,
+                                self._log_id,
                                 wake.get("name"),
                                 err,
                             )
@@ -1638,7 +1640,7 @@ class TrimlightLight(
                 "Turned on %s, but could not re-activate '%s': %s. If the"
                 " lights stayed dark, turn them off and on again, or pick an"
                 " effect or a colour",
-                self._device_id,
+                self._log_id,
                 effect.get("name"),
                 err,
             )
@@ -1730,7 +1732,7 @@ class TrimlightLight(
             # leave duplicate effects on the controller, which users report
             # is itself one of the things that breaks the cloud's parsing.
             raise TrimlightApiError(
-                f"the effect list for device {self._device_id} has not loaded,"
+                f"the effect list for device {self._log_id} has not loaded,"
                 f" so the '{HA_COLOR_EFFECT_NAME}' effect can't be created"
                 " safely"
             )
