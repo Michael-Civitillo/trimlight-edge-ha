@@ -14,6 +14,8 @@ from custom_components.trimlight.api import (
     TrimlightApi,
     TrimlightApiError,
     TrimlightAuthError,
+    mask_device_id,
+    redact_device_ids,
 )
 
 
@@ -326,6 +328,33 @@ class TestRequest:
         assert "my_client" not in caplog.text
         for header_name in sent_headers:
             assert header_name.lower() not in caplog.text.lower()
+        # The controller's id is masked too; the request itself is not.
+        assert "device_123" not in caplog.text
+        assert "'deviceId': '…_123'" in caplog.text
+        sent_body = api._session.request.call_args.kwargs["json"]
+        assert sent_body["deviceId"] == "device_123"
+
+
+class TestMaskDeviceId:
+    """Device ids are shortened wherever they reach a log or a message."""
+
+    def test_keeps_only_the_last_four_characters(self):
+        assert mask_device_id("0123456789abcdef4e2a") == "…4e2a"
+
+    def test_leaves_a_short_id_alone(self):
+        assert mask_device_id("dev1") == "dev1"
+
+    def test_masks_the_id_in_a_copy_of_a_body(self):
+        body = {"deviceId": "device_123", "payload": {"id": 7}}
+        assert redact_device_ids(body) == {
+            "deviceId": "…_123",
+            "payload": {"id": 7},
+        }
+        assert body["deviceId"] == "device_123"
+
+    def test_passes_through_anything_without_an_id(self):
+        assert redact_device_ids({"page": 1}) == {"page": 1}
+        assert redact_device_ids(None) is None
 
 
 class TestCurrentDate:

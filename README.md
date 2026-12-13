@@ -166,7 +166,7 @@ It needs Python 3.9 or newer and nothing else, and asks for your Client ID and C
 
 ## 📝 Disclaimer
 
-This is a personal project, not affiliated with or endorsed by Trimlight. Use it at your own risk. I'm not responsible for anything that goes wrong with your lights, your Home Assistant setup, or anything else. It works great for me — but your mileage may vary. 🤞
+This is a personal project, not affiliated with or endorsed by Trimlight. Trimlight and the Trimlight logo are trademarks of their owner; the logo in this repository is used only to identify the hardware the integration works with, and the MIT license does not cover it. Use it at your own risk. I'm not responsible for anything that goes wrong with your lights, your Home Assistant setup, or anything else. It works great for me — but your mileage may vary. 🤞
 
 ---
 

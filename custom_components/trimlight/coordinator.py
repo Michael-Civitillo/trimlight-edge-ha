@@ -14,7 +14,13 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import TrimlightApi, TrimlightApiError, TrimlightAuthError
+from .api import (
+    TrimlightApi,
+    TrimlightApiError,
+    TrimlightAuthError,
+    mask_device_id,
+    redact_device_ids,
+)
 from .const import (
     API_UNPARSEABLE_DEVICE_DATA_CODE,
     DOMAIN,
@@ -165,7 +171,9 @@ class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         if device_id in self._detail_failures:
             _LOGGER.debug(
-                "Still cannot fetch detail for device %s: %s", device_id, err
+                "Still cannot fetch detail for device %s: %s",
+                mask_device_id(device_id),
+                err,
             )
         else:
             self._detail_failures.add(device_id)
@@ -177,7 +185,10 @@ class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     " Trimlight app)"
                 )
             _LOGGER.warning(
-                "Could not fetch detail for device %s: %s%s", device_id, err, hint
+                "Could not fetch detail for device %s: %s%s",
+                mask_device_id(device_id),
+                err,
+                hint,
             )
 
         if unparseable and device_id not in self._unparseable_issues:
@@ -190,7 +201,7 @@ class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 severity=ir.IssueSeverity.WARNING,
                 translation_key=UNPARSEABLE_DEVICE_DATA_ISSUE,
                 translation_placeholders={
-                    "device_name": device.get("name") or device_id,
+                    "device_name": device.get("name") or mask_device_id(device_id),
                     "color_effect": HA_COLOR_EFFECT_NAME,
                 },
             )
@@ -199,7 +210,9 @@ class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Clear a device's outage bookkeeping once its detail fetch works again."""
         if device_id in self._detail_failures:
             self._detail_failures.discard(device_id)
-            _LOGGER.info("Device %s detail fetch recovered", device_id)
+            _LOGGER.info(
+                "Device %s detail fetch recovered", mask_device_id(device_id)
+            )
         self._clear_unparseable_issue(device_id)
 
     def _clear_unparseable_issue(self, device_id: str) -> None:
@@ -249,7 +262,7 @@ class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.warning("Skipping malformed device entry: %s", device)
                 continue
             device_id: str = device["deviceId"]
-            _LOGGER.debug("Device list-level data: %s", device)
+            _LOGGER.debug("Device list-level data: %s", redact_device_ids(device))
 
             # An offline device can't push fresh shadow data, so skip the two
             # detail requests and keep the last-known detail. The entity is
@@ -257,7 +270,8 @@ class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if device.get("connectivity") != 1:
                 result[device_id] = self._carry_forward(device, previous)
                 _LOGGER.debug(
-                    "Device %s is offline; skipping detail fetch", device_id
+                    "Device %s is offline; skipping detail fetch",
+                    mask_device_id(device_id),
                 )
                 continue
 
@@ -318,7 +332,7 @@ class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     _LOGGER.debug(
                         "Device %s reported no effects list; keeping the last"
                         " known %d effect(s)",
-                        device_id,
+                        mask_device_id(device_id),
                         len(carried),
                     )
                 else:
@@ -326,10 +340,14 @@ class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     # Its absence is the signal that no effect list has ever
                     # loaded, which is what blocks a blind color-slot create.
                     merged.pop("effects", None)
-            _LOGGER.debug("Device %s merged data keys: %s", device_id, list(merged))
+            _LOGGER.debug(
+                "Device %s merged data keys: %s",
+                mask_device_id(device_id),
+                list(merged),
+            )
             _LOGGER.debug(
                 "Device %s switchState=%s currentEffect=%s daily=%s calendar=%s",
-                device_id,
+                mask_device_id(device_id),
                 merged.get("switchState"),
                 merged.get("currentEffect"),
                 merged.get("daily"),

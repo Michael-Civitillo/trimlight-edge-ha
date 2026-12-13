@@ -241,6 +241,30 @@ async def test_detail_failure_warns_once(coordinator, api, caplog):
     assert len(warnings) == 1
 
 
+async def test_logs_never_carry_a_full_device_id(coordinator, api, caplog):
+    """People paste these lines into public issues, so ids are masked.
+
+    Covers every coordinator line that names a controller: the list-level
+    dump, a failure, a repeat failure, the recovery and the merged state.
+    """
+    long_id = "0123456789abcdef4e2a"
+    entry = {**LIST_ENTRY, "deviceId": long_id}
+    api.get_devices = AsyncMock(return_value=[dict(entry)])
+    api.get_device = AsyncMock(side_effect=TrimlightApiError("boom"))
+    with caplog.at_level(logging.DEBUG, logger="custom_components.trimlight"):
+        coordinator.data = await coordinator._async_update_data()
+        coordinator.data = await coordinator._async_update_data()
+        api.get_device = AsyncMock(return_value=dict(DETAIL))
+        coordinator.data = await coordinator._async_update_data()
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("Could not fetch detail for device …4e2a" in m for m in messages)
+    assert any("…4e2a detail fetch recovered" in m for m in messages)
+    assert not [m for m in messages if long_id in m]
+    # The data itself still carries the real id.
+    assert long_id in coordinator.data
+
+
 async def test_detail_recovers_after_failure(coordinator, api):
     """Once detail fetch recovers, the failure flag clears for next time."""
     api.get_device = AsyncMock(side_effect=TrimlightApiError("boom"))
