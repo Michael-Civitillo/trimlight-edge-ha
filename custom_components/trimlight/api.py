@@ -299,6 +299,23 @@ class TrimlightApi:
             {"deviceId": device_id, "payload": {"id": effect_id}},
         )
 
+    async def preview_effect(self, device_id: str, effect_payload: dict) -> None:
+        """Show an effect on the strip without saving it on the device.
+
+        ``effect_payload`` describes a built-in effect (category 0, with its
+        ``pixelLen`` and ``reverse``) or a custom one (category 1, with its
+        ``pixels``), per API docs sections 10 and 11.
+
+        Only a controller that is on shows it. One that is off takes it as
+        its current effect and stays dark, with the cloud answering success
+        all the same (measured with scripts/trimlight_preview_probe.py).
+        """
+        await self._request(
+            "POST",
+            "/v1/oauth/resources/device/effect/preview",
+            {"deviceId": device_id, "payload": effect_payload},
+        )
+
     async def save_effect(self, device_id: str, effect_payload: dict) -> dict:
         """Save (create or update) an effect on the device.
 

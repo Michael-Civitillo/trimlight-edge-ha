@@ -104,6 +104,7 @@ def mock_api():
     api.notify_update_shadow = AsyncMock(return_value=True)
     api.set_switch_state = AsyncMock(return_value=None)
     api.view_effect = AsyncMock(return_value=None)
+    api.preview_effect = AsyncMock(return_value=None)
     api.save_effect = AsyncMock(return_value={"id": 99})
     return api
 

@@ -495,3 +495,57 @@ class TestSaveEffect:
         with pytest.raises(TrimlightApiError):
             await api.save_effect("device_123", {"id": 5, "name": "Test"})
         assert api._session.request.call_count == 3
+
+
+class TestPreviewEffect:
+    """Tests for the preview_effect method."""
+
+    @pytest.mark.asyncio
+    async def test_posts_the_pattern_to_the_preview_endpoint(self, api):
+        """The pattern goes out as the API docs' sections 10 and 11 have it."""
+        mock_resp = _mock_response({"code": 0, "desc": "success"})
+        api._session.request = AsyncMock(return_value=mock_resp)
+        pattern = {
+            "category": 1,
+            "mode": 1,
+            "speed": 60,
+            "brightness": 200,
+            "pixels": [
+                {"index": 0, "count": 4, "color": 16711680, "disable": False},
+                {"index": 1, "count": 4, "color": 16777215, "disable": False},
+            ],
+        }
+
+        assert await api.preview_effect("device_123", pattern) is None
+
+        api._session.request.assert_called_once()
+        method, url = api._session.request.call_args.args
+        assert method == "POST"
+        assert url.endswith("/v1/oauth/resources/device/effect/preview")
+        assert api._session.request.call_args.kwargs["json"] == {
+            "deviceId": "device_123",
+            "payload": pattern,
+        }
+
+    @pytest.mark.asyncio
+    async def test_keeps_the_retry_policy(self, api):
+        """Showing the same pattern a second time changes nothing, so it is retried."""
+        api._session.request = AsyncMock(side_effect=TimeoutError())
+
+        with pytest.raises(TrimlightApiError):
+            await api.preview_effect("device_123", {"category": 0, "mode": 42})
+        assert api._session.request.call_count == 3
+
+    @pytest.mark.asyncio
+    async def test_raises_what_the_cloud_refuses(self, api):
+        """A pattern the cloud does not take fails the call, with its code.
+
+        Measured: a category other than 0 and 1 is answered with error 12999.
+        """
+        mock_resp = _mock_response({"code": 12999, "desc": "Internal API error"})
+        api._session.request = AsyncMock(return_value=mock_resp)
+
+        with pytest.raises(TrimlightApiError, match="12999") as raised:
+            await api.preview_effect("device_123", {"category": 2, "mode": 0})
+        assert raised.value.code == 12999
+        assert api._session.request.call_count == 1

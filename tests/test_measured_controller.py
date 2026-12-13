@@ -6,7 +6,11 @@ commands. ``_Controller`` below does the same things and nothing it was not
 seen to do: where the run did not try something, it takes the outcome that is
 worse for Home Assistant, and notes it under ``untried``.
 
-The first tests hold it against the run's own records. The rest set the whole
+``scripts/trimlight_preview_probe.py`` later measured, on the same controller,
+what it does with a pattern sent through the preview endpoint, which is what
+the ``show_pattern`` action sends. The controller below does that as well.
+
+The first tests hold it against the runs' own records. The rest set the whole
 integration up against it (API client, poll, light) on a clock that moves
 only when everything is waiting, and turn the light on at every point of the
 poll cycle, because where a turn-on falls between two polls is what decided
@@ -36,6 +40,7 @@ from custom_components.trimlight.const import (
     CONF_CLIENT_SECRET,
     DOMAIN,
     HA_COLOR_EFFECT_NAME,
+    SERVICE_SHOW_PATTERN,
     UPDATE_INTERVAL,
 )
 
@@ -76,6 +81,9 @@ REPORT_TAKES = 1.0
 # A save made while the controller was off was not in the effect list of a
 # report asked for 3.6 s later, and was in the one asked for 8.6 s later.
 LISTED_AFTER = 8.0
+# A pattern sent 7.6 s after the command that brought the strip on from off
+# was answered showed, 5 times of 5. Sooner was never tried.
+PATTERN_SHOWN_AFTER = 7.6
 
 
 def _custom_effect(effect_id: int, name: str, colours: list[int], brightness: int):
@@ -124,6 +132,9 @@ class _Controller:
         self._deaf_until: float | None = None
         # When the strip was brought on, while that is recent enough to matter.
         self._brought_on: float | None = None
+        # Whether it took a pattern while it was off. It then does nothing
+        # with what it is sent, until it is next asked to report.
+        self._took_pattern_while_off = False
         # What the cloud lists as saved, which runs behind the controller.
         self._listed = {effect_id: dict(e) for effect_id, e in self.effects.items()}
         self._to_list: list[tuple[float, int]] = []
@@ -149,8 +160,17 @@ class _Controller:
 
     # -- commands --------------------------------------------------------- #
 
-    def _acts_on(self, sent: float, answered: float) -> bool:
-        """Decide what becomes of a command, the way the run saw it decided."""
+    def _acts_on(self, label: str, sent: float, answered: float) -> bool:
+        """Decide what becomes of a command, the way the runs saw it decided."""
+        if self._took_pattern_while_off:
+            # The power-on and the pattern, sent again 7 s later, did nothing:
+            # 3 times of 3. Nothing else was sent to a controller left so.
+            if label not in ("on", "pattern"):
+                self.untried.append(
+                    f"{label} sent to a controller that took a pattern while"
+                    " it was off"
+                )
+            return False
         if self._deaf_until is not None and sent < self._deaf_until:
             return False
         if self.lit or self._asked is None:
@@ -174,7 +194,7 @@ class _Controller:
 
     def switch(self, state: int, sent: float, answered: float) -> None:
         label = "on" if state else "off"
-        if not self._acts_on(sent, answered):
+        if not self._acts_on(label, sent, answered):
             self.ignored.append(label)
             return
         self.acted.append(label)
@@ -191,7 +211,9 @@ class _Controller:
 
     def view(self, effect_id: int, sent: float, answered: float) -> None:
         label = f"view {effect_id}"
-        if effect_id not in self.effects or not self._acts_on(sent, answered):
+        if effect_id not in self.effects or not self._acts_on(
+            label, sent, answered
+        ):
             self.ignored.append(label)
             return
         self.acted.append(label)
@@ -207,13 +229,63 @@ class _Controller:
         if effect_id == -1:
             effect_id = max([*self.effects, *self._listed, 0]) + 1
         label = f"save {effect_id} at {effect['brightness']}"
-        if not self._acts_on(sent, answered):
+        if not self._acts_on(label, sent, answered):
             self.ignored.append(label)
             return effect_id
         self.acted.append(label)
         self.effects[effect_id] = {**effect, "id": effect_id}
         self._to_list.append((answered, effect_id))
         return effect_id
+
+    @staticmethod
+    def as_run(pattern: dict[str, Any]) -> dict[str, Any]:
+        """A pattern as the controller reports it once it has taken it.
+
+        As it was sent, with the pixel list filled up to its 30 entries.
+        """
+        if "pixels" not in pattern:
+            return dict(pattern)
+        pixels = [dict(entry) for entry in pattern["pixels"]]
+        pixels += [
+            {"index": i, "count": 0, "color": 0, "disable": False}
+            for i in range(len(pixels), 30)
+        ]
+        return {**pattern, "pixels": pixels}
+
+    def preview(self, pattern: dict[str, Any], sent: float, answered: float) -> None:
+        """Take a pattern sent through the preview endpoint, which saves nothing."""
+        label = "pattern"
+        asked = self._asked is not None
+        if not self._acts_on(label, sent, answered):
+            self.ignored.append(label)
+            return
+        if self.lit:
+            if (
+                self._brought_on is not None
+                and sent - self._brought_on < PATTERN_SHOWN_AFTER
+            ):
+                self.untried.append(
+                    f"a pattern sent {sent - self._brought_on:.2f} s after the"
+                    " strip was brought on"
+                )
+                self.ignored.append(label)
+                return
+            # On: it showed every pattern it was sent, at once.
+            self.acted.append(label)
+            self.showing = None
+            self.pattern = self.as_run(pattern)
+            return
+        if not asked:
+            self.untried.append(
+                "a pattern sent to a controller that is off and has not been"
+                " asked to report since it went off"
+            )
+        # Off: the pattern is from then on what it reports as its current
+        # effect, and the strip stays dark. 3 times of 3.
+        self.acted.append(label)
+        self.showing = None
+        self.pattern = self.as_run(pattern)
+        self._took_pattern_while_off = True
 
     def use_the_app(self, at: float, *, effect: int | None = None) -> None:
         """Switch the strip from the Trimlight app: on with ``effect``, else off.
@@ -223,6 +295,7 @@ class _Controller:
         self._asked = None
         self._swallowed = False
         self._deaf_until = None
+        self._took_pattern_while_off = False
         if effect is None:
             self.lit = False
             self._brought_on = None
@@ -248,8 +321,11 @@ class _Controller:
         if not self.lit:
             # Whatever it had swallowed, it starts over: a request to report
             # between the power-on and the effect command left the strip dark.
+            # So does one that took a pattern while off: asked to report, it
+            # was lit by "power on, show the effect" again, 6 times of 6.
             self._asked = answered
             self._swallowed = False
+            self._took_pattern_while_off = False
         on = self.lit and (
             self._brought_on is None or sent - self._brought_on >= REPORTS_ON_AFTER
         )
@@ -313,6 +389,8 @@ def _send(controller: _Controller, sent: float, what: str, *args: Any) -> float:
         controller.switch(0, sent, answered)
     elif what == "view":
         controller.view(args[0], sent, answered)
+    elif what == "pattern":
+        controller.preview(args[0], sent, answered)
     else:
         effect_id, brightness = args
         controller.save(
@@ -485,6 +563,198 @@ def test_cloud_hands_out_the_report_before_when_read_too_soon():
 
 
 # --------------------------------------------------------------------------- #
+# The controller against the probe's records: patterns                         #
+# --------------------------------------------------------------------------- #
+
+# Patterns as the show_pattern action sends them: for one of your own, only
+# the colours in use.
+BLUE_AND_YELLOW = {
+    "category": 1,
+    "mode": 0,
+    "speed": 100,
+    "brightness": 255,
+    "pixels": [
+        {"index": 0, "count": 4, "color": 0x0000FF, "disable": False},
+        {"index": 1, "count": 4, "color": 0xFFC800, "disable": False},
+    ],
+}
+ORANGE_AND_WHITE = {
+    **BLUE_AND_YELLOW,
+    "pixels": [
+        {"index": 0, "count": 4, "color": 0xFF5000, "disable": False},
+        {"index": 1, "count": 4, "color": 0xFFFFFF, "disable": False},
+    ],
+}
+CYAN_WAVE = {
+    "category": 0,
+    "mode": 42,
+    "speed": 100,
+    "brightness": 255,
+    "pixelLen": 10,
+    "reverse": False,
+}
+
+# Each sequence as the probe sent it, with the times it was sent at: the
+# first command 9.0 s after the request to report was answered. And whether
+# the strip then lit. Lit or not, the pattern was from then on what the
+# controller reported as its current effect.
+_MEASURED_WITH_A_PATTERN = {
+    # 0 of 3 lit.
+    "power on, the pattern": (
+        [(25.31, "on"), (25.95, "pattern", BLUE_AND_YELLOW)],
+        False,
+    ),
+    # 3 of 3 lit, showing the pattern.
+    "power on, show the effect, wait 7 s, power on, the pattern": (
+        [
+            (25.31, "on"), (25.95, "view", 1),
+            (33.28, "on"), (33.91, "pattern", BLUE_AND_YELLOW),
+        ],
+        True,
+    ),
+    # 0 of 3 lit.
+    "power on, the pattern, wait 7 s, and both again": (
+        [
+            (25.31, "on"), (25.95, "pattern", BLUE_AND_YELLOW),
+            (33.28, "on"), (33.92, "pattern", BLUE_AND_YELLOW),
+        ],
+        False,
+    ),
+    # 2 of 2 lit, showing the pattern.
+    "power on twice, wait 7 s, power on, the pattern": (
+        [
+            (25.31, "on"), (25.94, "on"),
+            (33.28, "on"), (33.92, "pattern", BLUE_AND_YELLOW),
+        ],
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("sequence", _MEASURED_WITH_A_PATTERN)
+def test_controller_does_with_a_pattern_what_the_probe_recorded(sequence):
+    """The stand-in controller gives the result the real one gave."""
+    steps, lit = _MEASURED_WITH_A_PATTERN[sequence]
+    controller = _off_and_polled()
+    for sent, what, *args in steps:
+        answered = _send(controller, sent, what, *args)
+
+    assert controller.lit is lit, controller.story()
+    assert controller.untried == []
+    # Asked 10 s later, it reported whether it was on, and the pattern as its
+    # current effect: as sent, the pixel list filled up, and no id.
+    answered = _send(controller, answered + 10.0, "report")
+    report = controller.report(answered + REPORT_TAKES)
+    assert report["switchState"] == (1 if lit else 0)
+    assert report["currentEffect"] == {
+        **BLUE_AND_YELLOW,
+        "pixels": [
+            *BLUE_AND_YELLOW["pixels"],
+            *[
+                {"index": i, "count": 0, "color": 0, "disable": False}
+                for i in range(2, 30)
+            ],
+        ],
+    }
+
+
+def test_request_to_report_starts_a_controller_that_took_a_pattern_over():
+    """After each dark trial the strip was lit again the usual way, 6 times of 6.
+
+    The controller was asked to report, and sent "power on, show the effect"
+    9.0 s after that was answered.
+    """
+    controller = _off_and_polled()
+    _send(controller, 25.31, "on")
+    answered = _send(controller, 25.95, "pattern", BLUE_AND_YELLOW)
+    assert not controller.lit
+
+    answered = _send(controller, answered + 35.0, "report")
+    _send(controller, answered + 9.0, "on")
+    _send(controller, answered + 9.63, "view", 1)
+
+    assert (controller.lit, controller.showing) == (True, 1), controller.story()
+    assert controller.untried == []
+
+
+def test_controller_that_took_a_pattern_while_off_was_sent_nothing_else():
+    """Only the power-on and the pattern were sent to a controller left so.
+
+    So whatever else it is sent counts as doing nothing, and is noted.
+    """
+    controller = _off_and_polled()
+    _send(controller, 25.31, "on")
+    answered = _send(controller, 25.95, "pattern", BLUE_AND_YELLOW)
+
+    _send(controller, answered + 7.0, "on")
+    _send(controller, answered + 7.63, "view", 1)
+
+    assert not controller.lit
+    assert controller.untried == [
+        "view 1 sent to a controller that took a pattern while it was off"
+    ]
+
+
+def test_controller_that_is_on_shows_every_pattern_at_once():
+    """Twelve patterns of twelve, of both kinds, on a strip that was lit.
+
+    Of two sent 0.3 s apart, the second was the one that stayed. Switched
+    off and on again six seconds later, with no request to report in
+    between, the strip came back showing the pattern.
+    """
+    controller = _off_and_polled()
+    _send(controller, 25.00, "on")
+    _send(controller, 25.63, "view", 1)
+    assert _reports_on(controller, 34.00)
+
+    _send(controller, 36.00, "pattern", CYAN_WAVE)
+    assert (controller.lit, controller.showing) == (True, None)
+    # A built-in animation is reported as it was sent: it has no pixel list.
+    assert controller.pattern == CYAN_WAVE
+
+    answered = _send(controller, 40.00, "pattern", BLUE_AND_YELLOW)
+    _send(controller, answered + 0.3, "pattern", ORANGE_AND_WHITE)
+    assert controller.pattern == _Controller.as_run(ORANGE_AND_WHITE)
+    assert len(controller.pattern["pixels"]) == 30
+
+    answered = _send(controller, 50.00, "off")
+    assert not controller.lit
+    _send(controller, answered + 6.0, "on")
+    assert controller.lit
+    assert controller.pattern == _Controller.as_run(ORANGE_AND_WHITE)
+    # Nothing went astray but the power-on at 25.00, as ever.
+    assert controller.ignored == ["on"]
+    assert controller.untried == []
+
+
+def test_pattern_sent_sooner_than_any_that_was_tried_counts_as_not_shown():
+    """What the probe did not try gets the outcome worse for Home Assistant."""
+    controller = _off_and_polled()
+    _send(controller, 25.31, "on")
+    answered = _send(controller, 25.95, "view", 1)
+
+    _send(controller, answered + 6.0, "pattern", BLUE_AND_YELLOW)
+
+    assert (controller.lit, controller.showing) == (True, 1)
+    assert controller.untried == [
+        "a pattern sent 6.00 s after the strip was brought on"
+    ]
+
+
+def test_pattern_sent_to_a_controller_that_was_never_asked_to_report_is_noted():
+    """Off, not asked to report since, and sent a pattern: never tried either."""
+    controller = _Controller()
+
+    _send(controller, 25.00, "pattern", BLUE_AND_YELLOW)
+
+    assert not controller.lit
+    assert controller.untried == [
+        "a pattern sent to a controller that is off and has not been asked to"
+        " report since it went off"
+    ]
+
+
+# --------------------------------------------------------------------------- #
 # Home Assistant, the integration and the controller on one clock              #
 # --------------------------------------------------------------------------- #
 
@@ -648,6 +918,9 @@ class _Cloud:
             return None
         if path == "device/effect/save":
             return {"id": controller.save(payload, sent, answered)}
+        if path == "device/effect/preview":
+            controller.preview(payload, sent, answered)
+            return None
         raise AssertionError(f"a request the API client is not known to make: {path}")
 
 
@@ -685,6 +958,17 @@ class _House:
         return asyncio.ensure_future(
             self.hass.services.async_call(
                 "light", service, {"entity_id": ENTITY_ID, **data}, blocking=True
+            )
+        )
+
+    def show_pattern(self, **fields: Any) -> asyncio.Future[Any]:
+        """Start a call of the show_pattern action."""
+        return asyncio.ensure_future(
+            self.hass.services.async_call(
+                DOMAIN,
+                SERVICE_SHOW_PATTERN,
+                {"entity_id": ENTITY_ID, **fields},
+                blocking=True,
             )
         )
 
@@ -1253,3 +1537,288 @@ async def test_turn_off_sent_to_a_light_that_is_off_does_not_cost_the_turn_on(
                 assert _retries(caplog) == 0, where
                 assert house.state.state == STATE_ON, where
                 assert took < 20, where
+
+
+# --------------------------------------------------------------------------- #
+# The show_pattern action, played against the controller                       #
+# --------------------------------------------------------------------------- #
+
+
+def _own(brightness: int) -> dict[str, Any]:
+    """The action's fields for a pattern of one's own."""
+    return {
+        "colors": ["#0000FF", "#FFC800"],
+        "counts": [4, 4],
+        "speed": 100,
+        "brightness": brightness,
+    }
+
+
+def _own_run(brightness: int) -> dict[str, Any]:
+    """What the controller runs once it has taken that pattern."""
+    return _Controller.as_run({**BLUE_AND_YELLOW, "brightness": brightness})
+
+
+def _built_in(brightness: int) -> dict[str, Any]:
+    """The action's fields for a built-in animation."""
+    return {"builtin": 42, "speed": 100, "brightness": brightness}
+
+
+def _built_in_run(brightness: int) -> dict[str, Any]:
+    return {**CYAN_WAVE, "brightness": brightness}
+
+
+async def test_pattern_shows_whenever_it_is_asked_for(hass, caplog):
+    """The action on a light that is off, wherever in the poll cycle it falls.
+
+    A pattern of one's own and a built-in animation in turn, at a different
+    brightness each time, so each one has to arrive. The strip must end up
+    lit and showing it: brought on first with the effect it last showed,
+    then sent the pattern, with the power-on the controller swallows the
+    only command that goes astray, and without a second try.
+    """
+    controller = _Controller()
+    async with _house(hass, controller) as house:
+        for n, point in enumerate(_EVERY_POINT_OF_THE_CYCLE):
+            await house.switch_off_and_leave_it()
+            await house.to_the_poll_and(point)
+            controller.watch()
+            asked = house.clock.now
+            brightness = 230 - n % 3 * 60
+            fields, run = (_own, _own_run) if n % 2 else (_built_in, _built_in_run)
+
+            await house.clock.until(house.show_pattern(**fields(brightness)))
+            took = house.clock.now - asked
+            # Long enough for a second try to have been made, were one needed.
+            await house.clock.run(2 * UPDATE_INTERVAL + 10)
+
+            where = f"{point} s into the poll cycle: {controller.story()}"
+            assert controller.lit, where
+            assert controller.pattern == run(brightness), where
+            assert controller.showing is None, where
+            assert controller.acted == ["view 1", "on", "pattern"], where
+            assert controller.ignored == ["on"], where
+            # Never closer behind a poll than the turn-ons that worked.
+            assert min(controller.clearances) >= PROVEN_CLEAR, where
+            assert controller.untried == [], where
+            assert _retries(caplog) == 0, where
+            # No effect to name, and the brightness the pattern was sent at.
+            assert house.shows == (STATE_ON, None, brightness), where
+            # Up to 9 s to get clear of a poll, 7 s for the strip to come on.
+            assert took < 20, where
+
+
+async def test_pattern_with_nothing_saved_shows_too(hass, caplog):
+    """A controller with no saved effects: the power-on twice, then the pattern.
+
+    With no effect to bring the strip on with, a second power-on is the
+    command the controller acts on, and the pattern follows once it has
+    come on.
+    """
+    controller = _Controller(effects=())
+    async with _house(hass, controller) as house:
+        for n, point in enumerate((0.0, 2.0, 4.5, 7.0, 12.0, 29.0)):
+            await house.switch_off_and_leave_it()
+            await house.to_the_poll_and(point)
+            controller.watch()
+            brightness = 230 - n % 3 * 60
+            fields, run = (_own, _own_run) if n % 2 else (_built_in, _built_in_run)
+
+            await house.clock.until(house.show_pattern(**fields(brightness)))
+            await house.clock.run(2 * UPDATE_INTERVAL)
+
+            where = f"{point} s into the poll cycle: {controller.story()}"
+            assert controller.lit, where
+            assert controller.pattern == run(brightness), where
+            assert controller.acted == ["on", "on", "pattern"], where
+            assert controller.ignored == ["on"], where
+            assert controller.untried == [], where
+            assert _retries(caplog) == 0, where
+
+
+async def test_pattern_on_a_light_that_is_on_shows_at_once(hass, caplog):
+    """On a lit strip there is nothing to wait for, wherever the poll is."""
+    controller = _Controller()
+    async with _house(hass, controller) as house:
+        await house.switch_off_and_leave_it()
+        await house.to_the_poll_and(12.0)
+        await house.clock.until(house.call("turn_on"))
+        await house.clock.run(2 * UPDATE_INTERVAL)
+        assert controller.lit
+
+        for n, point in enumerate((0.0, 0.31, 0.62, 0.92, 2.0, 2.73, 5.0, 12.0, 29.0)):
+            await house.to_the_poll_and(point)
+            controller.watch()
+            asked = house.clock.now
+            brightness = 230 - n % 3 * 60
+            fields, run = (_own, _own_run) if n % 2 else (_built_in, _built_in_run)
+
+            await house.clock.until(house.show_pattern(**fields(brightness)))
+            took = house.clock.now - asked
+
+            where = f"{point} s into the poll cycle: {controller.story()}"
+            assert controller.lit, where
+            assert controller.pattern == run(brightness), where
+            assert controller.acted == ["on", "pattern"], where
+            assert controller.ignored == [], where
+            assert controller.untried == [], where
+            # Two commands, behind a poll's own three requests at the most.
+            assert took < 4, where
+            # Past the poll that was under way, so that the next is the next.
+            await house.clock.run(UPDATE_INTERVAL / 2)
+
+        await house.clock.run(2 * UPDATE_INTERVAL + 10)
+        assert _retries(caplog) == 0
+        assert house.shows == (STATE_ON, None, brightness)
+
+
+@pytest.mark.parametrize("after", [0.0, 0.5, 2.0, 4.0, 6.5, 10.0])
+async def test_pattern_that_closely_follows_a_turn_on_is_not_lost(
+    hass, caplog, after
+):
+    """A pattern straight after turning on, and what comes straight after one.
+
+    The controller takes nothing for a few seconds after it is brought on,
+    and the patterns that showed came 7.6 s after it was, so a pattern asked
+    for sooner is held back until then. A pattern from off has left the
+    controller that time already: what follows it goes out at once.
+    """
+    controller = _Controller()
+    async with _house(hass, controller) as house:
+        await house.switch_off_and_leave_it()
+        await house.to_the_poll_and(12.0)
+        await house.clock.until(house.call("turn_on"))
+        await house.clock.run(after)
+        await house.clock.until(house.show_pattern(**_own(200)))
+        assert controller.pattern == _own_run(200), controller.story()
+        await house.clock.run(after)
+        await house.clock.until(house.show_pattern(**_built_in(90)))
+        await house.clock.run(2 * UPDATE_INTERVAL)
+        assert controller.lit, controller.story()
+        assert controller.pattern == _built_in_run(90), controller.story()
+        assert house.shows == (STATE_ON, None, 90)
+
+        await house.switch_off_and_leave_it()
+        await house.to_the_poll_and(12.0)
+        await house.clock.until(house.show_pattern(**_own(200)))
+        await house.clock.run(after)
+        await house.clock.until(house.call("turn_on", **{ATTR_EFFECT: "VALENTINE'S DAY"}))
+        assert controller.showing == 2, controller.story()
+        await house.clock.run(after)
+        await house.clock.until(house.call("turn_off"))
+        await house.clock.run(2 * UPDATE_INTERVAL)
+        assert not controller.lit, controller.story()
+        assert house.state.state == STATE_OFF
+
+        assert controller.untried == [], controller.story()
+        assert _retries(caplog) == 0
+
+
+async def test_pattern_the_controller_missed_is_put_right(hass, caplog):
+    """Something Home Assistant cannot see makes the controller miss the turn-on.
+
+    The Trimlight app asking it to report just before the action is called,
+    say. The commands that bring the strip on then fall where the controller
+    loses them, and the pattern reaches a controller that is off, which
+    takes it and stays dark, with the cloud answering success throughout.
+    The next report that can say shows it is off, and it all goes out once
+    more.
+    """
+    controller = _Controller()
+    async with _house(hass, controller) as house:
+        await house.switch_off_and_leave_it()
+        await house.to_the_poll_and(15.0)
+        controller.asked_to_report(house.clock.now - 0.31, house.clock.now)
+        controller.watch()
+
+        await house.clock.until(house.show_pattern(**_own(200)))
+        assert not controller.lit  # Missed, and Home Assistant cannot know.
+        assert controller.pattern == _own_run(200)  # Taken, and not shown.
+        assert house.state.state == STATE_ON
+
+        await house.clock.run(2 * UPDATE_INTERVAL + 30)
+        assert controller.lit, controller.story()
+        assert controller.pattern == _own_run(200), controller.story()
+        assert controller.untried == [], controller.story()
+        assert _retries(caplog) == 1
+        assert house.shows == (STATE_ON, None, 200)
+
+
+async def test_pattern_for_a_light_switched_off_behind_home_assistants_back(
+    hass, caplog
+):
+    """Home Assistant takes the light for on, and it has been switched off.
+
+    From the Trimlight app, since the last poll. The pattern then goes out
+    as it does to a light that is on, and a controller that is off does not
+    show one. The report shows it, and the second try brings the strip on
+    first.
+    """
+    controller = _Controller()
+    async with _house(hass, controller) as house:
+        await house.switch_off_and_leave_it()
+        await house.to_the_poll_and(12.0)
+        await house.clock.until(house.call("turn_on"))
+        await house.clock.run(3 * UPDATE_INTERVAL)
+        assert house.state.state == STATE_ON
+
+        # Off in the app, and a poll that does not get through to tell.
+        await house.to_the_poll_and(5.0)
+        controller.use_the_app(house.clock.now)
+        house.cloud.reports_lost = True
+        await house.clock.run(UPDATE_INTERVAL)
+        house.cloud.reports_lost = False
+        controller.asked_to_report(house.clock.now - 0.31, house.clock.now)
+        assert house.state.state == STATE_ON
+        controller.watch()
+
+        await house.clock.run(10.0)
+        await house.clock.until(house.show_pattern(**_built_in(120)))
+        assert not controller.lit
+        await house.clock.run(3 * UPDATE_INTERVAL)
+
+        assert controller.lit, controller.story()
+        assert controller.pattern == _built_in_run(120), controller.story()
+        assert controller.untried == [], controller.story()
+        assert _retries(caplog) == 1
+        assert house.shows == (STATE_ON, None, 120)
+
+
+@pytest.mark.parametrize("gap", [0.5, 12.0])
+async def test_turn_off_sent_to_a_light_that_is_off_does_not_cost_the_pattern(
+    hass, caplog, gap
+):
+    """Off (already), then the pattern: the strip shows it all the same.
+
+    The turn-off is then the command the controller ignores. The power-on
+    behind it is acted on, and the effect that was to bring the strip on
+    falls in the seconds the controller takes nothing. The pattern goes out
+    seven seconds and a power-on later either way, to a strip that has come
+    on. As with the other turn-ons, this is what the controller's rules
+    imply: no turn-off was sent first in the runs it is modelled on.
+    """
+    controller = _Controller()
+    async with _house(hass, controller) as house:
+        for n, point in enumerate(_EVERY_POINT_OF_THE_CYCLE):
+            await house.switch_off_and_leave_it()
+            await house.to_the_poll_and(point)
+            controller.watch()
+            brightness = 230 - n % 3 * 60
+            fields, run = (_own, _own_run) if n % 2 else (_built_in, _built_in_run)
+            await house.clock.until(house.call("turn_off"))
+            await house.clock.run(gap)
+            asked = house.clock.now
+            await house.clock.until(house.show_pattern(**fields(brightness)))
+            took = house.clock.now - asked
+            await house.clock.run(2 * UPDATE_INTERVAL + 10)
+
+            where = (
+                f"a pattern {gap} s after a turn-off {point} s into the poll"
+                f" cycle: {controller.story()}"
+            )
+            assert controller.lit, where
+            assert controller.pattern == run(brightness), where
+            assert controller.untried == [], where
+            assert _retries(caplog) == 0, where
+            assert house.shows == (STATE_ON, None, brightness), where
+            assert took < 20, where

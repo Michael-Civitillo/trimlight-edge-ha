@@ -5,11 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.5.0] - 2026-12-13
+
+### Added
+- A `trimlight.show_pattern` action that plays a pattern on a light without saving it on the controller: your own colors with a number of bulbs for each, or any of the controller's 180 built-in animations by its number. The [README](https://github.com/Michael-Civitillo/trimlight-edge-ha#-play-a-pattern-without-saving-it) has the fields and examples. Closes [#29]
 
 ### Changed
 - Log lines and error messages now name a controller by the last four characters of its device id (for example `…4e2a`) instead of the whole id, so a log pasted into a bug report no longer carries it. Debug logging of request bodies and device entries masks the id the same way. Device ids stored by Home Assistant are unchanged.
 - A new Trimlight entry is titled with the last four characters of its Client ID (`Trimlight (…9c1d)`) instead of the whole of it. Home Assistant prints an entry's title in its own log lines, so the full Client ID reached pasted logs the same way device ids did. An existing entry that still has the old default title is retitled the same way the next time it is set up; one you renamed yourself is left alone.
+
+### Thanks
+- [@dstamen](https://github.com/dstamen) for suggesting the action and laying out how it could work ([#29])
+
+[#29]: https://github.com/Michael-Civitillo/trimlight-edge-ha/issues/29
 
 ## [1.4.1] - 2026-12-09
 

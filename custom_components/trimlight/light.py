@@ -21,7 +21,10 @@ from homeassistant.components.light import (
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity import DeviceInfo
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.entity_platform import (
+    AddEntitiesCallback,
+    async_get_current_platform,
+)
 from homeassistant.helpers.restore_state import (
     ExtraStoredData,
     RestoredExtraData,
@@ -42,11 +45,13 @@ from .const import (
     SCHEDULE_REPETITION_TODAY,
     SCHEDULE_REPETITION_WEEKDAYS,
     SCHEDULE_REPETITION_WEEKEND,
+    SERVICE_SHOW_PATTERN,
     SWITCH_STATE_MANUAL,
     SWITCH_STATE_OFF,
     SWITCH_STATE_TIMER,
 )
 from .coordinator import TrimlightCoordinator
+from .pattern import SHOW_PATTERN_SCHEMA, build_pattern
 
 if TYPE_CHECKING:
     from . import TrimlightConfigEntry
@@ -106,6 +111,28 @@ _QUIET_LIMIT = 60.0
 # took. One asked for 3 s after a turn-on that worked still said "off"; asked
 # for 8 s after it, it said "on" every time.
 _CONFIRM_AFTER = 10.0
+
+# A pattern played through the preview endpoint, which is what the
+# show_pattern action sends, has a rule of its own. Measured on the same
+# controller with scripts/trimlight_preview_probe.py: one that is on showed
+# every pattern it was sent, at once. One that is off never did. "Power on,
+# the pattern" left the strip dark in 3 of 3 tries, with the pattern in the
+# controller's report as its current effect, and the same two commands sent
+# again 7 s later did not light it either (0 of 3). Brought on first the way
+# a plain turn-on does it, and sent the pattern once it had come on ("power
+# on, show an effect, 7 s, power on, the pattern"), it showed the pattern in
+# 3 of 3 tries; with a second power-on in the effect's place, in 2 of 2. So a
+# pattern is only ever sent to a strip that has been brought on.
+#
+# The controller was in manual mode, or off, for all of that. On its timer
+# with the lights dark by its schedule, it took a pattern as its current
+# effect and stayed dark, still on its timer (2 of 2), and lit when it was
+# brought on as from off. On its timer with the lights lit it was not tried,
+# so a pattern for a light its timer has lit goes out as to one that is off.
+#
+# The key a turn-on finds its pattern under. Not a light.turn_on parameter:
+# only the show_pattern action puts one there.
+_ATTR_PATTERN = "pattern"
 
 # Maximum pixel entries in a custom effect (API docs: index range [0, 29]).
 _MAX_PIXEL_ENTRIES = 30
@@ -540,6 +567,11 @@ async def async_setup_entry(
     coordinator = entry.runtime_data
     known_ids: set[str] = set()
 
+    # Registered once for the integration, however many accounts are set up.
+    async_get_current_platform().async_register_entity_service(
+        SERVICE_SHOW_PATTERN, SHOW_PATTERN_SCHEMA, "async_show_pattern"
+    )
+
     def _add_new_devices() -> None:
         new_ids = set(coordinator.data or {}) - known_ids
         if new_ids:
@@ -563,6 +595,7 @@ class TrimlightLight(
       - HS color picker (saves a static custom effect then activates it)
       - brightness control (mapped to the effect brightness field)
       - effect selection from the effects saved on the device
+      - a pattern played without saving it (the ``show_pattern`` action)
     """
 
     _attr_supported_color_modes = {ColorMode.HS}
@@ -581,9 +614,10 @@ class TrimlightLight(
         self._attr_unique_id = device_id
         self._active_effect_name: str | None = None
         # The effect a light that was off when HA last restarted had been
-        # showing. Used only to bring that effect back when HA turns the light
-        # on from off: unlike ``_active_effect_name`` it is not a claim about
-        # what the strip shows, so nothing else acts on it.
+        # showing, or the one a pattern from the show_pattern action took the
+        # place of. Used only to bring that effect back when HA turns the
+        # light on from off: unlike ``_active_effect_name`` it is not a claim
+        # about what the strip shows, so nothing else acts on it.
         self._remembered_effect_name: str | None = None
         # time.monotonic() of the last command, or None while no command's
         # optimistic state is being held. A 0.0 sentinel would read as a live
@@ -840,7 +874,8 @@ class TrimlightLight(
 
         Also returns whether that effect is a guess. It is the effect HA
         believes the strip is showing, or, for a light being turned on, the
-        one it was showing before HA last restarted. When HA knows neither, an
+        one it was showing before HA last restarted or before a pattern from
+        the show_pattern action took its place. When HA knows neither, an
         effect is picked, but only for a light that is being turned on: a
         light that is already on is showing something HA cannot name (a
         pattern played from the Trimlight app, say), and picking one for it
@@ -853,8 +888,8 @@ class TrimlightLight(
             return None, False
         name = self._remembered_effect_name
         if name is not None and self._active_effect_name is None:
-            # Only while HA has seen nothing since the restart: once it has,
-            # the remembered effect is no longer the last one shown.
+            # Only while HA has seen no effect since: once it has, the
+            # remembered effect is no longer the last one shown.
             remembered = self._effect_by_name(name)
             if remembered is not None and remembered.get("id") is not None:
                 return remembered, False
@@ -1184,6 +1219,38 @@ class TrimlightLight(
         """
         await self._async_turn_on(kwargs)
 
+    async def async_show_pattern(self, **kwargs: Any) -> None:
+        """Play a pattern built from the action's fields, without saving it.
+
+        The ``trimlight.show_pattern`` action. The pattern is either a run of
+        colours with a number of bulbs for each, or one of the controller's
+        built-in animations (see ``pattern.build_pattern``), and goes to the
+        API's preview endpoint, so it takes up none of the controller's
+        saved effects. Named no brightness, it gets the one the light has.
+
+        It is sent as a turn-on that ends with the pattern in an effect's
+        place, with all that a turn-on does for a light that is off: the
+        distance from the poll, the check that the controller took it, and
+        the second try if it did not. A light that is off is brought on first
+        with what a plain turn-on would show, since a controller that is off
+        does not show a pattern (see the notes on ``_ATTR_PATTERN``). That
+        takes some ten seconds; a light that is on shows the pattern at once.
+        A light its Trimlight timer has lit is on, but gets the pattern as
+        one that is off does: the power-on takes the controller off its
+        timer, and a pattern sent straight after that was never tried.
+
+        While the pattern shows, the light has no effect to name, so a
+        brightness on its own is refused: the pattern is not saved, and a
+        brightness is saved into an effect. Calling the action again with
+        another brightness is how to change it. Once the light has been off,
+        a plain turn-on brings back the effect the pattern took the place of.
+
+        Raises ServiceValidationError when the fields do not describe one
+        pattern, and HomeAssistantError when the cloud command fails.
+        """
+        pattern = build_pattern(kwargs, self._attr_brightness)
+        await self._async_turn_on({_ATTR_PATTERN: pattern})
+
     async def _async_turn_on(
         self, kwargs: dict[str, Any], *, again: _SentTurnOn | None = None
     ) -> None:
@@ -1196,7 +1263,16 @@ class TrimlightLight(
         effect_name: str | None = kwargs.get(ATTR_EFFECT)
         hs_color: tuple[float, float] | None = kwargs.get(ATTR_HS_COLOR)
         brightness: int | None = kwargs.get(ATTR_BRIGHTNESS)
-        plain = effect_name is None and hs_color is None and brightness is None
+        # What the show_pattern action asked for, as the preview endpoint
+        # takes it. It names its own brightness, and comes with none of the
+        # three above.
+        pattern: dict[str, Any] | None = kwargs.get(_ATTR_PATTERN)
+        plain = (
+            effect_name is None
+            and hs_color is None
+            and brightness is None
+            and pattern is None
+        )
 
         _LOGGER.debug("turn_on on %s — kwargs: %s", self._log_id, kwargs)
 
@@ -1237,13 +1313,24 @@ class TrimlightLight(
             # A light its timer has lit is on, but the power-on below still
             # changes the controller's mode, from timer to manual.
             on_timer = not turning_on and self._on_its_timer()
+            if pattern is not None and on_timer:
+                # A pattern sent straight after the power-on that takes a
+                # controller off its timer is a sequence nobody measured, and
+                # that the timer has the strip lit is itself worked out from
+                # the schedule. A pattern the controller does not show is not
+                # sent again, either: it reports itself on all the same. So
+                # the pattern goes out as to a light that is off, in the
+                # order that was measured to work: the strip is told again
+                # what it is showing, left the time it takes to come on, and
+                # then sent the pattern.
+                turning_on = True
             # Whether the effect is re-activated best-effort, as for a plain
             # turn-on, rather than activated as the call's own request.
             resume = plain
             brightness_problem: str | None = None
             # An effect HA picked for a turn-on that asked for a brightness.
             picked: dict[str, Any] | None = None
-            if effect is None and hs_color is None:
+            if effect is None and hs_color is None and pattern is None:
                 # A plain turn-on, or brightness alone: nothing says what the
                 # strip should show, so work that out here.
                 if (
@@ -1301,6 +1388,8 @@ class TrimlightLight(
                 self._attr_brightness = brightness
             if hs_color is not None:
                 self._attr_hs_color = hs_color
+            if pattern is not None:
+                self._attr_brightness = pattern["brightness"]
             self.async_write_ha_state()
 
             powered = False
@@ -1397,14 +1486,23 @@ class TrimlightLight(
                         settle_before_view=turning_on and wake is None,
                     )
                     shown = True
+                elif pattern is not None:
+                    if turning_on:
+                        # A controller that is off does not show a pattern,
+                        # so the strip is lit first.
+                        await self._bring_on_ahead_of_pattern()
+                        settled = True
+                    await self._show_pattern(pattern)
+                    shown = True
             except TrimlightApiError as err:
                 self._restore_snapshot(snapshot)
                 # A power-on that failed in transit (no answer from the cloud,
                 # so no result code) may still have reached the controller.
                 if turning_on and (powered or err.code is None):
                     self._owe_reactivation()
+                failed_to = "turn on" if pattern is None else "show the pattern on"
                 raise HomeAssistantError(
-                    f"Failed to turn on {self.entity_id}: {err}"
+                    f"Failed to {failed_to} {self.entity_id}: {err}"
                 ) from err
             finally:
                 if turning_on:
@@ -1551,19 +1649,76 @@ class TrimlightLight(
             await _pause(_REPORT_CLEARANCE - since)
 
     async def _wake_with(self, effect_id: Any) -> None:
-        """Bring a controller on from off far enough to take a save.
+        """Bring a controller on from off far enough to take a save or a pattern.
 
         For a turn-on that has to save something (a brightness, a colour)
-        before showing it. Sent straight after the power-on, the save is the
-        one command the controller acts on and the strip stays dark. So the
-        strip is first brought on showing ``effect_id``, as a plain turn-on
-        does it, and left to come on. The power-on is then sent again ahead of
-        the save, as it is ahead of every command: that is the order that was
-        measured to work.
+        before showing it, or that ends with a pattern. Sent straight after
+        the power-on, the save or the pattern is the one command the
+        controller acts on and the strip stays dark. So the strip is first
+        brought on showing ``effect_id``, as a plain turn-on does it, and left
+        to come on. The power-on is then sent again ahead of what follows, as
+        it is ahead of every command: that is the order that was measured to
+        work.
         """
         await self.coordinator.api.view_effect(self._device_id, effect_id)
         await _pause(_WAKE_SETTLE)
         await self._power_on()
+
+    async def _bring_on_ahead_of_pattern(self) -> None:
+        """Bring a controller on from off far enough to show a pattern.
+
+        Sent straight after the power-on, a pattern is the one command the
+        controller acts on: it takes the pattern as its current effect and
+        the strip stays dark, in 3 of 3 tries. So the strip is first brought
+        on showing what a plain turn-on would show and left to come on, and
+        the power-on is sent again ahead of the pattern, as it is ahead of
+        every command: lit and showing the pattern in 3 of 3.
+
+        With nothing to bring it on with, a second power-on stands in for the
+        effect. It is then the command the controller acts on, and the strip
+        comes on with what it last showed: 2 of 2.
+        """
+        wake = self._effect_to_resume(True, quiet=True)[0]
+        if wake is not None:
+            try:
+                await self._wake_with(wake["id"])
+            except TrimlightAuthError:
+                raise
+            except TrimlightApiError as err:
+                if err.code is None:
+                    # No answer from the cloud, so no telling what reached
+                    # the controller.
+                    raise
+                # The cloud refused it: an effect deleted in the Trimlight
+                # app since the last poll, say. The pattern does not depend
+                # on it, so carry on as when there is nothing to bring the
+                # strip on with.
+                _LOGGER.debug(
+                    "Could not bring %s on with '%s' ahead of its pattern: %s",
+                    self._log_id,
+                    wake.get("name"),
+                    err,
+                )
+            else:
+                return
+        await self._power_on()
+        await _pause(_WAKE_SETTLE)
+        await self._power_on()
+
+    async def _show_pattern(self, pattern: dict[str, Any]) -> None:
+        """Show a pattern on a strip that is lit, without saving it.
+
+        The pattern is not one of the saved effects, so the light has no
+        effect to name while it shows. The effect it had is kept as the one
+        to bring back when the light is next turned on from off. The colour
+        the light holds is left as it is, as for any effect: a poll takes it
+        from the strip if the pattern is a single colour.
+        """
+        await self.coordinator.api.preview_effect(self._device_id, pattern)
+        if self._active_effect_name is not None:
+            self._remembered_effect_name = self._active_effect_name
+            self._active_effect_name = None
+        self._reactivation_owed_since = None
 
     async def _activate_effect(
         self, effect: dict[str, Any], brightness: int | None = None

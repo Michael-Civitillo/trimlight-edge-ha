@@ -77,3 +77,29 @@ EFFECT_CATEGORY_CUSTOM = 1
 
 # Custom effect mode: STATIC (from API docs appendix [5]).
 EFFECT_MODE_STATIC = 0
+
+# The ``trimlight.show_pattern`` action and its fields. The brightness field
+# is the light platform's own ``brightness``.
+SERVICE_SHOW_PATTERN = "show_pattern"
+ATTR_COLORS = "colors"
+ATTR_COUNTS = "counts"
+ATTR_MODE = "mode"
+ATTR_SPEED = "speed"
+ATTR_BUILTIN = "builtin"
+ATTR_PIXEL_LEN = "pixel_len"
+ATTR_REVERSE = "reverse"
+
+# What the effect/preview endpoint takes (API docs sections 10 and 11,
+# "Effect fields details" and "Pixel fields details"). A custom effect has up
+# to 30 pixel entries (index range [0, 29]) of up to 60 bulbs each and a mode
+# in [0, 16]; a built-in effect has a mode in [0, 179] and a pixel length in
+# [1, 90].
+PATTERN_MAX_COLORS = 30
+PATTERN_MAX_COUNT = 60
+PATTERN_MAX_CUSTOM_MODE = 16
+PATTERN_MAX_BUILTIN_MODE = 179
+PATTERN_MAX_PIXEL_LEN = 90
+# What a pattern gets when the action leaves these out: the speed the colour
+# slot is saved with, and the pixel length of the API docs' own example.
+PATTERN_DEFAULT_SPEED = 127
+PATTERN_DEFAULT_PIXEL_LEN = 10
