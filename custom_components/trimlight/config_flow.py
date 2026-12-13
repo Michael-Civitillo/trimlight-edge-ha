@@ -14,12 +14,13 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
-from .api import TrimlightApi, TrimlightApiError, TrimlightAuthError
+from .api import TrimlightApi, TrimlightApiError, TrimlightAuthError, mask_id
 from .const import (
     API_CREDENTIALS_URL,
     CONF_CLIENT_ID,
     CONF_CLIENT_SECRET,
     DOMAIN,
+    ENTRY_TITLE,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -97,7 +98,7 @@ class TrimlightConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = error
             else:
                 return self.async_create_entry(
-                    title=f"Trimlight ({client_id})",
+                    title=ENTRY_TITLE.format(mask_id(client_id)),
                     data={
                         CONF_CLIENT_ID: client_id,
                         CONF_CLIENT_SECRET: client_secret,

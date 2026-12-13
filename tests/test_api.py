@@ -14,7 +14,7 @@ from custom_components.trimlight.api import (
     TrimlightApi,
     TrimlightApiError,
     TrimlightAuthError,
-    mask_device_id,
+    mask_id,
     redact_device_ids,
 )
 
@@ -335,14 +335,14 @@ class TestRequest:
         assert sent_body["deviceId"] == "device_123"
 
 
-class TestMaskDeviceId:
-    """Device ids are shortened wherever they reach a log or a message."""
+class TestMaskId:
+    """Ids are shortened wherever they reach a log, a message or a title."""
 
     def test_keeps_only_the_last_four_characters(self):
-        assert mask_device_id("0123456789abcdef4e2a") == "…4e2a"
+        assert mask_id("0123456789abcdef4e2a") == "…4e2a"
 
     def test_leaves_a_short_id_alone(self):
-        assert mask_device_id("dev1") == "dev1"
+        assert mask_id("dev1") == "dev1"
 
     def test_masks_the_id_in_a_copy_of_a_body(self):
         body = {"deviceId": "device_123", "payload": {"id": 7}}
