@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Log lines and error messages now name a controller by the last four characters of its device id (for example `…4e2a`) instead of the whole id, so a log pasted into a bug report no longer carries it. Debug logging of request bodies and device entries masks the id the same way. Device ids stored by Home Assistant are unchanged.
-- A new Trimlight entry is titled with the last four characters of its Client ID (`Trimlight (…9c1d)`) instead of the whole of it. Home Assistant prints an entry's title in its own log lines, so the full Client ID reached pasted logs the same way device ids did.
+- A new Trimlight entry is titled with the last four characters of its Client ID (`Trimlight (…9c1d)`) instead of the whole of it. Home Assistant prints an entry's title in its own log lines, so the full Client ID reached pasted logs the same way device ids did. An existing entry that still has the old default title is retitled the same way the next time it is set up; one you renamed yourself is left alone.
 
 ## [1.4.1] - 2026-12-09
 
