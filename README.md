@@ -67,6 +67,20 @@ This integration is available in the HACS default repository — no custom repo 
 
 ---
 
+## 🏷️ "Custom integration that replaces a Core component"
+
+Home Assistant 2026.12 added a built-in **Trimlight** integration. It's for the Edge Pro and talks to the controller over your local network, so it isn't this one, which is for the Edge and goes through Trimlight's cloud. Both have the same internal name (`trimlight`), which is why Home Assistant puts that label on this integration, and why the built-in one can't be used while this one is installed.
+
+The label goes away in **2.0.0**, where this integration's internal name becomes `trimlight_edge`. Three things to know before then:
+
+- **Install 1.6.0 or newer before you update to 2.0.0.** HACS installs 2.0.0 next to the old version instead of over it, and from 1.6.0 the old version hands your Client ID and Client Secret to the new one when it finds it, so you don't have to set it up again. Going straight from 1.5.0 or older means adding the integration again by hand.
+- **`trimlight.show_pattern` will become `trimlight_edge.show_pattern`.** Automations and scripts that use the action will need that one edit.
+- **The old folder has to be deleted by hand afterwards.** HACS leaves `custom_components/trimlight` behind. Once 2.0.0 has taken over, delete that folder and restart Home Assistant; until it's gone, the built-in Trimlight integration still can't be used.
+
+Nothing changes until 2.0.0 is out.
+
+---
+
 ## 🧠 How It Works
 
 Every 30 seconds, the integration polls the Trimlight cloud API (`trimlight.ledhue.com`). Before each poll it asks the device to report its latest state, gives the report a moment to arrive, then fetches the full detail — switch state, current effect, and your saved effects list.

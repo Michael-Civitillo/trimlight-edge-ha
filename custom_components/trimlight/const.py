@@ -2,6 +2,13 @@
 
 DOMAIN = "trimlight"
 
+# The domain this integration moves to in 2.0.0. Home Assistant 2026.12 ships
+# an integration of its own under ``trimlight`` (for the Edge Pro, over the
+# local network), so this one has to give the name up. An installed 2.0.0 is
+# found by this domain and handed each entry's credentials; see
+# ``_async_hand_over`` in ``__init__.py``.
+SUCCESSOR_DOMAIN = "trimlight_edge"
+
 CONF_CLIENT_ID = "client_id"
 CONF_CLIENT_SECRET = "client_secret"
 
