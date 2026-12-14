@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-14
+
+Home Assistant 2026.12 added a built-in Trimlight integration, for the Edge Pro controller over the local network. It has the same domain as this integration, `trimlight`, so Home Assistant now labels this one "Custom integration that replaces a Core component", and the built-in one cannot be used while this one is installed. The label goes away when this integration changes its domain, which it will in 2.0.0, to `trimlight_edge`. This release prepares for that move. It changes nothing else, and does nothing until 2.0.0 is installed.
+
+### Added
+- This version hands its entry over to 2.0.0 when it finds that version installed. HACS will put 2.0.0 in a folder of its own, `custom_components/trimlight_edge`, and leave this version's folder where it is, so after that update Home Assistant still runs this version for the entry it has, and nothing would start the new one. Once Home Assistant has started, this version now passes the entry's Client ID and Client Secret to the new integration, which takes over from there. It does so once each time Home Assistant runs, also for an entry it cannot set up itself, and not for one that is disabled. Until the new integration has taken over, and if it cannot, the lights keep working from this version
+
+### Coming in 2.0.0
+- Install this release before 2.0.0. Going from 1.5.0 or older straight to 2.0.0 skips the hand-over, and the integration then has to be added again by hand under its new name
+- The `trimlight.show_pattern` action will be called `trimlight_edge.show_pattern`, so automations and scripts that use it will need that one change. Entity ids such as `light.front_house` are not part of the domain and are meant to stay as they are
+- The folder `custom_components/trimlight` will be left over, because HACS does not remove it. Once 2.0.0 has taken over, delete it and restart Home Assistant. Until it is gone, the built-in Trimlight integration still cannot be used
+
 ## [1.5.0] - 2026-12-13
 
 ### Added
