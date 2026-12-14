@@ -23,8 +23,8 @@ from pytest_homeassistant_custom_component.common import (
     mock_restore_cache_with_extra_data,
 )
 
-from custom_components.trimlight.api import TrimlightApiError, TrimlightAuthError
-from custom_components.trimlight.const import (
+from custom_components.trimlight_edge.api import TrimlightApiError, TrimlightAuthError
+from custom_components.trimlight_edge.const import (
     DOMAIN,
     EFFECT_CATEGORY_BUILTIN,
     EFFECT_CATEGORY_CUSTOM,
@@ -32,8 +32,8 @@ from custom_components.trimlight.const import (
     SERVICE_SHOW_PATTERN,
     UPDATE_INTERVAL,
 )
-from custom_components.trimlight.coordinator import SHADOW_SETTLE
-from custom_components.trimlight.light import (
+from custom_components.trimlight_edge.coordinator import SHADOW_SETTLE
+from custom_components.trimlight_edge.light import (
     _COMMAND_COOLDOWN,
     _CONFIRM_AFTER,
     _QUIET_AFTER_TURN_ON,
@@ -108,13 +108,13 @@ async def _setup_integration(hass, mock_api, *, coordinator_data=None, entry_id=
     """Helper: set up the integration with a mocked API and return the coordinator."""
     data = coordinator_data if coordinator_data is not None else MOCK_COORDINATOR_DATA
     with (
-        patch("custom_components.trimlight.TrimlightApi", return_value=mock_api),
+        patch("custom_components.trimlight_edge.TrimlightApi", return_value=mock_api),
         patch(
-            "custom_components.trimlight.async_get_clientsession",
+            "custom_components.trimlight_edge.async_get_clientsession",
             return_value=MagicMock(),
         ),
         patch(
-            "custom_components.trimlight.coordinator.TrimlightCoordinator._async_update_data",
+            "custom_components.trimlight_edge.coordinator.TrimlightCoordinator._async_update_data",
             return_value=data,
         ),
     ):
@@ -214,7 +214,7 @@ async def test_timer_mode_off_outside_a_window_ending_at_midnight(hass, mock_api
     """
     data = _timer_device([_daily_entry((18, 0), (24, 0))])
     with patch(
-        "custom_components.trimlight.light.dt_util.now",
+        "custom_components.trimlight_edge.light.dt_util.now",
         return_value=datetime(2026, 6, 24, 12, 0),
     ):
         await _setup_integration(
@@ -368,7 +368,7 @@ async def test_timer_mode_shows_off_when_schedule_off(hass, mock_api):
     """
     data = _timer_device([_daily_entry((18, 0), (23, 0))])
     with patch(
-        "custom_components.trimlight.light.dt_util.now",
+        "custom_components.trimlight_edge.light.dt_util.now",
         return_value=datetime(2026, 6, 24, 14, 0),
     ):
         await _setup_integration(
@@ -385,7 +385,7 @@ async def test_timer_mode_shows_on_when_schedule_on(hass, mock_api):
     """Timer mode with the lights inside their on-window must report ON."""
     data = _timer_device([_daily_entry((18, 0), (23, 0))])
     with patch(
-        "custom_components.trimlight.light.dt_util.now",
+        "custom_components.trimlight_edge.light.dt_util.now",
         return_value=datetime(2026, 6, 24, 20, 0),
     ):
         await _setup_integration(
@@ -402,7 +402,7 @@ async def test_timer_mode_falls_back_to_on_without_schedule(hass, mock_api):
     """Timer mode with no usable schedule must keep the previous on behaviour."""
     data = _timer_device([])
     with patch(
-        "custom_components.trimlight.light.dt_util.now",
+        "custom_components.trimlight_edge.light.dt_util.now",
         return_value=datetime(2026, 6, 24, 14, 0),
     ):
         await _setup_integration(
@@ -425,7 +425,7 @@ async def test_timer_mode_stale_detail_falls_back_to_on(hass, mock_api):
     data = _timer_device([_daily_entry((18, 0), (23, 0))])
     data[MOCK_DEVICE_ID]["_detail_stale"] = True
     with patch(
-        "custom_components.trimlight.light.dt_util.now",
+        "custom_components.trimlight_edge.light.dt_util.now",
         return_value=datetime(2026, 6, 24, 14, 0),  # outside the on-window
     ):
         await _setup_integration(
@@ -1344,7 +1344,7 @@ async def test_first_polls_sync_on_a_freshly_booted_host(hass, mock_api):
     "no command yet", so on a host up for less than the cooldown every poll in
     that window looked like it was inside a cooldown and was ignored.
     """
-    with patch("custom_components.trimlight.light.time") as time_mock:
+    with patch("custom_components.trimlight_edge.light.time") as time_mock:
         time_mock.monotonic.return_value = 10.0
         coordinator = await _setup_integration(
             hass, mock_api,
@@ -1895,7 +1895,7 @@ async def test_own_brightness_gives_way_to_a_freshly_polled_one(hass, mock_api):
     that list is now the one to believe.
     """
     device = MOCK_COORDINATOR_DATA[MOCK_DEVICE_ID]
-    with patch("custom_components.trimlight.light.time") as time_mock:
+    with patch("custom_components.trimlight_edge.light.time") as time_mock:
         time_mock.monotonic.return_value = 1000.0
         coordinator = await _setup_integration(
             hass, mock_api,
@@ -1946,7 +1946,7 @@ async def test_a_fresh_list_keeps_superseding_after_a_carried_one(hass, mock_api
             }
         }
 
-    with patch("custom_components.trimlight.light.time") as time_mock:
+    with patch("custom_components.trimlight_edge.light.time") as time_mock:
         time_mock.monotonic.return_value = 1000.0
         coordinator = await _setup_integration(
             hass, mock_api,
@@ -1976,7 +1976,7 @@ async def test_owed_reactivation_does_not_outlive_its_moment(hass, mock_api):
     Kept for good, it made a turn_on long afterwards replace a pattern that
     had since been started from the Trimlight app, on a light that was lit.
     """
-    with patch("custom_components.trimlight.light.time") as time_mock:
+    with patch("custom_components.trimlight_edge.light.time") as time_mock:
         time_mock.monotonic.return_value = 1000.0
         coordinator = await _setup_integration(
             hass, mock_api, coordinator_data=_unidentified_device(),
@@ -2079,7 +2079,7 @@ async def test_turn_on_while_the_timer_has_the_light_lit_shows_the_effect_again(
     controller.attach(mock_api)
     data = _timer_device([_daily_entry((18, 0), (23, 0))])
     with patch(
-        "custom_components.trimlight.light.dt_util.now", return_value=_MONDAY
+        "custom_components.trimlight_edge.light.dt_util.now", return_value=_MONDAY
     ):
         await _setup_integration(
             hass, mock_api, coordinator_data=data,
@@ -2113,7 +2113,7 @@ async def test_failed_re_show_under_the_timer_is_retried(hass, mock_api):
     controller.attach(mock_api)
     data = _timer_device([_daily_entry((18, 0), (23, 0))])
     with patch(
-        "custom_components.trimlight.light.dt_util.now", return_value=_MONDAY
+        "custom_components.trimlight_edge.light.dt_util.now", return_value=_MONDAY
     ):
         await _setup_integration(
             hass, mock_api, coordinator_data=data,
@@ -2151,7 +2151,7 @@ async def test_timer_lit_pattern_nothing_could_name_is_never_replaced(
     data = _timer_device([_daily_entry((18, 0), (23, 0))])
     data[MOCK_DEVICE_ID]["currentEffect"] = _UNMATCHED_CURRENT_EFFECT
     with patch(
-        "custom_components.trimlight.light.dt_util.now", return_value=_MONDAY
+        "custom_components.trimlight_edge.light.dt_util.now", return_value=_MONDAY
     ):
         await _setup_integration(
             hass, mock_api, coordinator_data=data,
@@ -2193,7 +2193,7 @@ async def test_turn_on_under_the_timer_picks_nothing_for_a_lit_light(
     data = _timer_device([_daily_entry((18, 0), (23, 0))])
     data[MOCK_DEVICE_ID]["currentEffect"] = _UNMATCHED_CURRENT_EFFECT
     with patch(
-        "custom_components.trimlight.light.dt_util.now", return_value=_MONDAY
+        "custom_components.trimlight_edge.light.dt_util.now", return_value=_MONDAY
     ):
         await _setup_integration(
             hass, mock_api, coordinator_data=data,
@@ -2527,7 +2527,7 @@ async def test_colour_slot_outlasts_a_list_that_never_refreshed(hass, mock_api):
     If no poll has delivered a list since the colour was picked, the list in
     hand is still the one from before the slot existed, however old it is.
     """
-    with patch("custom_components.trimlight.light.time") as time_mock:
+    with patch("custom_components.trimlight_edge.light.time") as time_mock:
         time_mock.monotonic.return_value = 1000.0
         await _setup_integration(
             hass, mock_api,
@@ -2552,7 +2552,7 @@ async def test_a_list_fetched_while_the_cloud_catches_up_never_proves_a_slot_gon
     proves nothing a minute later, when a failed refresh hands the same list
     over again and the light is turned on.
     """
-    with patch("custom_components.trimlight.light.time") as time_mock:
+    with patch("custom_components.trimlight_edge.light.time") as time_mock:
         time_mock.monotonic.return_value = 1000.0
         coordinator = await _setup_integration(
             hass, mock_api,
@@ -2584,7 +2584,7 @@ async def test_a_list_delivered_again_unchanged_never_proves_a_slot_gone(
     here is the list from before the colour slot existed. The controller
     reports red running and the light off, so only the list could mislead.
     """
-    with patch("custom_components.trimlight.light.time") as time_mock:
+    with patch("custom_components.trimlight_edge.light.time") as time_mock:
         time_mock.monotonic.return_value = 1000.0
         coordinator = await _setup_integration(
             hass, mock_api, coordinator_data=_poll_without_the_colour_slot(),
@@ -2639,7 +2639,7 @@ async def test_colour_slot_missing_from_a_fresh_list_is_not_asked_for_forever(
     been seen to do that), says nothing, and giving the slot up on it put some
     other effect on the strip in place of the colour just picked.
     """
-    with patch("custom_components.trimlight.light.time") as time_mock:
+    with patch("custom_components.trimlight_edge.light.time") as time_mock:
         time_mock.monotonic.return_value = 1000.0
         coordinator = await _setup_integration(
             hass, mock_api,
@@ -3013,7 +3013,7 @@ async def test_a_list_counts_from_when_it_was_fetched(hass, mock_api):
     was picked must not count as proof the new slot is gone because its
     update arrived late; one fetched well after it does count.
     """
-    with patch("custom_components.trimlight.light.time") as time_mock:
+    with patch("custom_components.trimlight_edge.light.time") as time_mock:
         time_mock.monotonic.return_value = 1000.0
         coordinator = await _setup_integration(
             hass, mock_api,
@@ -3307,10 +3307,10 @@ def clock(pauses):
         clock.now += seconds
 
     with (
-        patch("custom_components.trimlight.light.time", clock),
-        patch("custom_components.trimlight.coordinator.time", clock),
-        patch("custom_components.trimlight.light._pause", light_pause),
-        patch("custom_components.trimlight.coordinator._pause", poll_pause),
+        patch("custom_components.trimlight_edge.light.time", clock),
+        patch("custom_components.trimlight_edge.coordinator.time", clock),
+        patch("custom_components.trimlight_edge.light._pause", light_pause),
+        patch("custom_components.trimlight_edge.coordinator._pause", poll_pause),
     ):
         yield clock
 
@@ -4259,7 +4259,7 @@ async def test_call_cancelled_while_it_waits_leaves_the_wait_to_the_next(
         pauses.append(("light", seconds))
         await asyncio.Event().wait()
 
-    with patch("custom_components.trimlight.light._pause", never_over):
+    with patch("custom_components.trimlight_edge.light._pause", never_over):
         waiting = asyncio.ensure_future(_turn_on(hass, **{ATTR_BRIGHTNESS: 100}))
         for _ in range(20):
             await asyncio.sleep(0)
@@ -5064,7 +5064,7 @@ async def test_pattern_while_the_timer_has_the_light_lit(hass, mock_api, pauses,
     """
     data = _timer_device([_daily_entry((18, 0), (23, 0))])
     with patch(
-        "custom_components.trimlight.light.dt_util.now", return_value=_MONDAY
+        "custom_components.trimlight_edge.light.dt_util.now", return_value=_MONDAY
     ):
         await _setup_integration(
             hass, mock_api, coordinator_data=data,
@@ -5090,7 +5090,7 @@ async def test_pattern_for_a_timer_lit_light_keeps_its_distance_from_the_poll(
     """Sent as to a light that is off, it waits for the last poll to be far behind."""
     daily = [_daily_entry((18, 0), (23, 0))]
     with patch(
-        "custom_components.trimlight.light.dt_util.now", return_value=_MONDAY
+        "custom_components.trimlight_edge.light.dt_util.now", return_value=_MONDAY
     ):
         coordinator = await _setup_integration(
             hass, mock_api, coordinator_data=_timer_device(daily),
@@ -5118,7 +5118,7 @@ async def test_poll_stays_away_until_a_pattern_for_a_timer_lit_light_is_shown(
 ):
     """No poll falls between taking the controller off its timer and the pattern."""
     with patch(
-        "custom_components.trimlight.light.dt_util.now", return_value=_MONDAY
+        "custom_components.trimlight_edge.light.dt_util.now", return_value=_MONDAY
     ):
         coordinator = await _setup_integration(
             hass, mock_api,
@@ -5149,7 +5149,7 @@ async def test_second_pattern_for_a_light_taken_off_its_timer_is_sent_at_once(
     measured to show every pattern it was sent.
     """
     with patch(
-        "custom_components.trimlight.light.dt_util.now", return_value=_MONDAY
+        "custom_components.trimlight_edge.light.dt_util.now", return_value=_MONDAY
     ):
         await _setup_integration(
             hass, mock_api,
@@ -5175,7 +5175,7 @@ async def test_pattern_that_fails_on_a_timer_lit_light_leaves_it_shown_as_it_was
     is sent as one from off: the strip is told again what to show.
     """
     with patch(
-        "custom_components.trimlight.light.dt_util.now", return_value=_MONDAY
+        "custom_components.trimlight_edge.light.dt_util.now", return_value=_MONDAY
     ):
         await _setup_integration(
             hass, mock_api,
@@ -5211,7 +5211,7 @@ async def test_pattern_while_the_timer_has_the_light_dark(hass, mock_api, pauses
     """
     data = _timer_device([_daily_entry((18, 0), (23, 0))])
     with patch(
-        "custom_components.trimlight.light.dt_util.now",
+        "custom_components.trimlight_edge.light.dt_util.now",
         return_value=_MONDAY.replace(hour=10),
     ):
         await _setup_integration(

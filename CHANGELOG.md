@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - Unreleased
+
+This integration's domain is now `trimlight_edge`. It was `trimlight`, the name Home Assistant 2026.12 gave its own built-in integration for the Edge Pro, which is why Home Assistant labelled this one "Custom integration that replaces a Core component" and why the built-in one could not be used beside it. Nothing about how the lights work has changed. What you set up moves over by itself or with one click, and your lights keep their names, entity ids, areas and history. The [README](https://github.com/Michael-Civitillo/trimlight-edge-ha#-upgrading-from-1x-to-20) has the steps.
+
+### Changed
+- **The domain is `trimlight_edge`.** HACS installs this version into a folder of its own, `custom_components/trimlight_edge`, and leaves the old one where it is. Coming from 1.6.0, update and restart: once Home Assistant has started, the old version hands your setup to this one. Coming from 1.5.0 or older, update, restart, and add **Trimlight Edge** under Settings → Devices & Services: it offers to move your setup in place of asking for credentials. Until the old folder is gone that list can show Trimlight Edge twice; the one that asks for a Client ID is the old one
+- **The action is `trimlight_edge.show_pattern`.** Automations and scripts that call `trimlight.show_pattern` need that one change. The old name stops working with the move
+- Debug logging set up in `configuration.yaml` now goes by `custom_components.trimlight_edge`
+- `scripts/trimlight_lab.py` finds the credentials of an entry under either domain
+- The tests now run on two versions of Home Assistant: the oldest they have always run on (2024.12, Python 3.12 and 3.13) and the newest the test package offers (2026.10, Python 3.14, from `requirements_test_current.txt`). Moving a device to another entry works differently in the two, and the takeover has to get both right
+
+### Added
+- A setup made by a 1.x version is taken over. This version makes an entry of its own for the account, moves the old entry's devices and lights to it and removes the old entry. The lights are the same registry entries afterwards, so entity ids, names, icons, areas, history and the lights you disabled yourself stay as they were, and so do the entry's title and system options. A title that still holds the whole Client ID, which an entry last set up by 1.4.1 or older has, is shortened to its last four characters on the way and is not written to the log. Neither your Client ID nor your Client Secret is asked for, and the cloud is not asked anything to make the move: if it cannot be reached just then, the lights show as unavailable until it can. An Edge Pro set up with Home Assistant's built-in integration is left alone
+- A repair, *Files from Trimlight Edge 1.x can be removed*, once nothing is left on the old version. Submitting it deletes `custom_components/trimlight`, which HACS leaves behind, after checking that the folder holds this integration's old version and nothing else, and that no account has been set up with the old version again in the meantime. Until that folder is gone and Home Assistant has restarted, the built-in Trimlight integration still cannot be used
+
+### If something goes wrong
+- If HACS cannot download this version and the message mentions `custom_components/trimlight/manifest.json`, restart Home Assistant and update again
+- If the repair does not appear, an entry of the old version is still there. One you had disabled is not moved for you: enable it, or delete it
+
 ## [1.6.0] - 2026-12-14
 
 Home Assistant 2026.12 added a built-in Trimlight integration, for the Edge Pro controller over the local network. It has the same domain as this integration, `trimlight`, so Home Assistant now labels this one "Custom integration that replaces a Core component", and the built-in one cannot be used while this one is installed. The label goes away when this integration changes its domain, which it will in 2.0.0, to `trimlight_edge`. This release prepares for that move. It changes nothing else, and does nothing until 2.0.0 is installed.

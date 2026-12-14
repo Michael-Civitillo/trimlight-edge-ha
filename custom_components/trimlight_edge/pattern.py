@@ -1,4 +1,4 @@
-"""What the ``trimlight.show_pattern`` action takes, and what it sends.
+"""What the ``trimlight_edge.show_pattern`` action takes, and what it sends.
 
 The action plays a pattern on the strip straight from its inputs, through the
 API's preview endpoint (API docs sections 10 and 11), so the pattern never

@@ -2,7 +2,7 @@
 """Trimlight Edge preview probe.
 
 Finds out what a Trimlight Edge controller does with the cloud's preview
-command, the one the ``trimlight.show_pattern`` action is built on (GitHub
+command, the one the ``trimlight_edge.show_pattern`` action is built on (GitHub
 issue #29): POST /v1/oauth/resources/device/effect/preview, which plays a
 pattern without saving it (Trimlight V2 API docs, sections 10 and 11).
 

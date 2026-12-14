@@ -1,4 +1,4 @@
-"""Tests for what the ``trimlight.show_pattern`` action takes, and what it sends."""
+"""Tests for what the ``trimlight_edge.show_pattern`` action takes, and what it sends."""
 
 import json
 from pathlib import Path
@@ -9,7 +9,7 @@ import yaml
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 
-from custom_components.trimlight.const import (
+from custom_components.trimlight_edge.const import (
     PATTERN_DEFAULT_PIXEL_LEN,
     PATTERN_DEFAULT_SPEED,
     PATTERN_MAX_BUILTIN_MODE,
@@ -19,9 +19,9 @@ from custom_components.trimlight.const import (
     PATTERN_MAX_PIXEL_LEN,
     SERVICE_SHOW_PATTERN,
 )
-from custom_components.trimlight.pattern import SHOW_PATTERN_SCHEMA, build_pattern
+from custom_components.trimlight_edge.pattern import SHOW_PATTERN_SCHEMA, build_pattern
 
-_INTEGRATION = Path(__file__).parent.parent / "custom_components" / "trimlight"
+_INTEGRATION = Path(__file__).parent.parent / "custom_components" / "trimlight_edge"
 
 # The schema the way Home Assistant applies it to a call of the action.
 _SCHEMA = cv.make_entity_service_schema(SHOW_PATTERN_SCHEMA)
@@ -261,9 +261,11 @@ def test_fields_of_a_built_in_are_refused_with_a_pattern_of_your_own(
 
 def test_field_the_action_does_not_have_is_refused():
     """A misspelt field fails the call. It is not quietly left out."""
-    with pytest.raises(vol.Invalid, match="extra keys not allowed"):
+    # Newer voluptuous suggests the field that was meant.
+    refused = "extra keys not allowed|not a valid option"
+    with pytest.raises(vol.Invalid, match=refused):
         _fields(colours=["#FF0000"])
-    with pytest.raises(vol.Invalid, match="extra keys not allowed"):
+    with pytest.raises(vol.Invalid, match=refused):
         _fields(builtin=42, effect="NEW YEAR")
 
 
@@ -378,7 +380,7 @@ def test_services_yaml_describes_the_fields_the_action_takes():
     assert list(services) == [SERVICE_SHOW_PATTERN]
     action = services[SERVICE_SHOW_PATTERN]
     assert action["target"] == {
-        "entity": {"integration": "trimlight", "domain": "light"}
+        "entity": {"integration": "trimlight_edge", "domain": "light"}
     }
     assert set(action["fields"]) == _schema_fields()
     # No field is required: which ones go together depends on the pattern.

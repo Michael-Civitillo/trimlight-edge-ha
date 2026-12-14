@@ -1222,7 +1222,7 @@ class TrimlightLight(
     async def async_show_pattern(self, **kwargs: Any) -> None:
         """Play a pattern built from the action's fields, without saving it.
 
-        The ``trimlight.show_pattern`` action. The pattern is either a run of
+        The ``trimlight_edge.show_pattern`` action. The pattern is either a run of
         colours with a number of bulbs for each, or one of the controller's
         built-in animations (see ``pattern.build_pattern``), and goes to the
         API's preview endpoint, so it takes up none of the controller's

@@ -1,20 +1,22 @@
 """Constants for the Trimlight Edge integration."""
 
-DOMAIN = "trimlight"
+DOMAIN = "trimlight_edge"
 
-# The domain this integration moves to in 2.0.0. Home Assistant 2026.12 ships
-# an integration of its own under ``trimlight`` (for the Edge Pro, over the
-# local network), so this one has to give the name up. An installed 2.0.0 is
-# found by this domain and handed each entry's credentials; see
-# ``_async_hand_over`` in ``__init__.py``.
-SUCCESSOR_DOMAIN = "trimlight_edge"
+# The domain this integration had up to 1.6.0. Home Assistant 2026.12 ships
+# an integration of its own under that name (for the Edge Pro, over the local
+# network), so this one gave it up in 2.0.0. Entries, devices and entities the
+# 1.x versions left under it are taken over; see ``takeover.py``.
+LEGACY_DOMAIN = "trimlight"
+# What every 1.x manifest was called. It tells this integration's old folder
+# from anything else that might sit at ``custom_components/trimlight``.
+LEGACY_NAME = "Trimlight Edge"
 
 CONF_CLIENT_ID = "client_id"
 CONF_CLIENT_SECRET = "client_secret"
 
 # A config entry's default title; the placeholder takes the Client ID, masked.
 # Home Assistant prints entry titles in its own log lines ("Config entry '...'
-# for trimlight integration not ready yet"), and those get pasted into bug
+# for trimlight_edge integration not ready yet"), and those get pasted into bug
 # reports like any other.
 ENTRY_TITLE = "Trimlight ({})"
 
@@ -85,7 +87,7 @@ EFFECT_CATEGORY_CUSTOM = 1
 # Custom effect mode: STATIC (from API docs appendix [5]).
 EFFECT_MODE_STATIC = 0
 
-# The ``trimlight.show_pattern`` action and its fields. The brightness field
+# The ``trimlight_edge.show_pattern`` action and its fields. The brightness field
 # is the light platform's own ``brightness``.
 SERVICE_SHOW_PATTERN = "show_pattern"
 ATTR_COLORS = "colors"

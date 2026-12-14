@@ -10,13 +10,13 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.trimlight.api import (
+from custom_components.trimlight_edge.api import (
     TrimlightApi,
     TrimlightApiError,
     TrimlightAuthError,
 )
-from custom_components.trimlight.const import DOMAIN
-from custom_components.trimlight.coordinator import (
+from custom_components.trimlight_edge.const import DOMAIN
+from custom_components.trimlight_edge.coordinator import (
     SHADOW_SETTLE,
     TrimlightCoordinator,
     unparseable_device_data_issue_id,
@@ -98,7 +98,7 @@ async def test_detail_is_stamped_with_when_it_was_fetched(coordinator, api):
     """
     # Patch the coordinator's own reference to the module, not the shared
     # time.monotonic the event loop runs on.
-    with patch("custom_components.trimlight.coordinator.time") as time_mock:
+    with patch("custom_components.trimlight_edge.coordinator.time") as time_mock:
         # The clock moves on a hundred seconds with each device's detail.
         now = [0.0]
 
@@ -227,7 +227,7 @@ async def test_detail_failure_warns_once(coordinator, api, caplog):
     """Repeated detail failures must warn once, not on every poll."""
     api.get_device = AsyncMock(side_effect=TrimlightApiError("boom"))
     with caplog.at_level(
-        logging.WARNING, logger="custom_components.trimlight.coordinator"
+        logging.WARNING, logger="custom_components.trimlight_edge.coordinator"
     ):
         coordinator.data = await coordinator._async_update_data()
         await coordinator._async_update_data()
@@ -251,7 +251,7 @@ async def test_logs_never_carry_a_full_device_id(coordinator, api, caplog):
     entry = {**LIST_ENTRY, "deviceId": long_id}
     api.get_devices = AsyncMock(return_value=[dict(entry)])
     api.get_device = AsyncMock(side_effect=TrimlightApiError("boom"))
-    with caplog.at_level(logging.DEBUG, logger="custom_components.trimlight"):
+    with caplog.at_level(logging.DEBUG, logger="custom_components.trimlight_edge"):
         coordinator.data = await coordinator._async_update_data()
         coordinator.data = await coordinator._async_update_data()
         api.get_device = AsyncMock(return_value=dict(DETAIL))
@@ -321,7 +321,7 @@ async def test_unparseable_detail_raises_repair_issue(hass, coordinator, api, ca
     """
     api.get_device = AsyncMock(side_effect=_UNPARSEABLE)
     with caplog.at_level(
-        logging.WARNING, logger="custom_components.trimlight.coordinator"
+        logging.WARNING, logger="custom_components.trimlight_edge.coordinator"
     ):
         data = await coordinator._async_update_data()
 
@@ -366,7 +366,7 @@ async def test_unparseable_issue_raised_once_per_outage(hass, coordinator, api):
     assert _issue(hass) is not None
 
     with patch(
-        "custom_components.trimlight.coordinator.ir.async_create_issue"
+        "custom_components.trimlight_edge.coordinator.ir.async_create_issue"
     ) as create_issue:
         await coordinator._async_update_data()
         await coordinator._async_update_data()
@@ -428,7 +428,7 @@ class _Clock:
 def clock():
     """Give the coordinator a clock the test moves by hand."""
     clock = _Clock()
-    with patch("custom_components.trimlight.coordinator.time", clock):
+    with patch("custom_components.trimlight_edge.coordinator.time", clock):
         yield clock
 
 

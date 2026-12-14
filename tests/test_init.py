@@ -6,7 +6,7 @@ import pytest
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.trimlight.const import (
+from custom_components.trimlight_edge.const import (
     CONF_CLIENT_ID,
     CONF_CLIENT_SECRET,
     DOMAIN,
@@ -27,13 +27,13 @@ async def _set_up(hass, title: str) -> MockConfigEntry:
     )
     entry.add_to_hass(hass)
     with (
-        patch("custom_components.trimlight.TrimlightApi", return_value=MagicMock()),
+        patch("custom_components.trimlight_edge.TrimlightApi", return_value=MagicMock()),
         patch(
-            "custom_components.trimlight.async_get_clientsession",
+            "custom_components.trimlight_edge.async_get_clientsession",
             return_value=MagicMock(),
         ),
         patch(
-            "custom_components.trimlight.coordinator.TrimlightCoordinator"
+            "custom_components.trimlight_edge.coordinator.TrimlightCoordinator"
             "._async_update_data",
             return_value={},
         ),

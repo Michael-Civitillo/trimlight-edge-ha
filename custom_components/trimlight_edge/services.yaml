@@ -1,7 +1,7 @@
 show_pattern:
   target:
     entity:
-      integration: trimlight
+      integration: trimlight_edge
       domain: light
   fields:
     colors:

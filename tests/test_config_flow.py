@@ -10,8 +10,8 @@ from homeassistant.data_entry_flow import FlowResultType
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.trimlight.api import TrimlightApiError, TrimlightAuthError
-from custom_components.trimlight.const import (
+from custom_components.trimlight_edge.api import TrimlightApiError, TrimlightAuthError
+from custom_components.trimlight_edge.const import (
     API_CREDENTIALS_URL,
     CONF_CLIENT_ID,
     CONF_CLIENT_SECRET,
@@ -55,7 +55,7 @@ def test_translated_strings_contain_no_urls():
     strings.json: the string should not contain URLs, please use description
     placeholders instead" after the credentials link was added inline.
     """
-    root = pathlib.Path(__file__).parent.parent / "custom_components" / "trimlight"
+    root = pathlib.Path(__file__).parent.parent / "custom_components" / "trimlight_edge"
     texts = {}
     for name in ("strings.json", "translations/en.json"):
         texts[name] = (root / name).read_text(encoding="utf-8")
@@ -73,18 +73,18 @@ def test_translated_strings_contain_no_urls():
 async def test_user_step_success(hass):
     with (
         patch(
-            "custom_components.trimlight.config_flow.TrimlightApi"
+            "custom_components.trimlight_edge.config_flow.TrimlightApi"
         ) as mock_api_cls,
         patch(
-            "custom_components.trimlight.config_flow.async_get_clientsession",
+            "custom_components.trimlight_edge.config_flow.async_get_clientsession",
             return_value=MagicMock(),
         ),
         patch(
-            "custom_components.trimlight.async_setup_entry",
+            "custom_components.trimlight_edge.async_setup_entry",
             return_value=True,
         ),
         patch(
-            "custom_components.trimlight.async_unload_entry",
+            "custom_components.trimlight_edge.async_unload_entry",
             return_value=True,
         ),
     ):
@@ -114,10 +114,10 @@ async def test_user_step_success(hass):
 async def test_user_step_cannot_connect(hass):
     with (
         patch(
-            "custom_components.trimlight.config_flow.TrimlightApi"
+            "custom_components.trimlight_edge.config_flow.TrimlightApi"
         ) as mock_api_cls,
         patch(
-            "custom_components.trimlight.config_flow.async_get_clientsession",
+            "custom_components.trimlight_edge.config_flow.async_get_clientsession",
             return_value=MagicMock(),
         ),
     ):
@@ -138,10 +138,10 @@ async def test_user_step_cannot_connect(hass):
 async def test_user_step_invalid_auth(hass):
     with (
         patch(
-            "custom_components.trimlight.config_flow.TrimlightApi"
+            "custom_components.trimlight_edge.config_flow.TrimlightApi"
         ) as mock_api_cls,
         patch(
-            "custom_components.trimlight.config_flow.async_get_clientsession",
+            "custom_components.trimlight_edge.config_flow.async_get_clientsession",
             return_value=MagicMock(),
         ),
     ):
@@ -164,10 +164,10 @@ async def test_user_step_invalid_auth(hass):
 async def test_user_step_unknown_error(hass):
     with (
         patch(
-            "custom_components.trimlight.config_flow.TrimlightApi"
+            "custom_components.trimlight_edge.config_flow.TrimlightApi"
         ) as mock_api_cls,
         patch(
-            "custom_components.trimlight.config_flow.async_get_clientsession",
+            "custom_components.trimlight_edge.config_flow.async_get_clientsession",
             return_value=MagicMock(),
         ),
     ):
@@ -188,18 +188,18 @@ async def test_user_step_unknown_error(hass):
 async def test_already_configured_aborts(hass):
     with (
         patch(
-            "custom_components.trimlight.config_flow.TrimlightApi"
+            "custom_components.trimlight_edge.config_flow.TrimlightApi"
         ) as mock_api_cls,
         patch(
-            "custom_components.trimlight.config_flow.async_get_clientsession",
+            "custom_components.trimlight_edge.config_flow.async_get_clientsession",
             return_value=MagicMock(),
         ),
         patch(
-            "custom_components.trimlight.async_setup_entry",
+            "custom_components.trimlight_edge.async_setup_entry",
             return_value=True,
         ),
         patch(
-            "custom_components.trimlight.async_unload_entry",
+            "custom_components.trimlight_edge.async_unload_entry",
             return_value=True,
         ),
     ):
@@ -254,18 +254,18 @@ async def test_retry_after_a_failed_attempt_is_not_blocked(hass):
     """
     with (
         patch(
-            "custom_components.trimlight.config_flow.TrimlightApi"
+            "custom_components.trimlight_edge.config_flow.TrimlightApi"
         ) as mock_api_cls,
         patch(
-            "custom_components.trimlight.config_flow.async_get_clientsession",
+            "custom_components.trimlight_edge.config_flow.async_get_clientsession",
             return_value=MagicMock(),
         ),
         patch(
-            "custom_components.trimlight.async_setup_entry",
+            "custom_components.trimlight_edge.async_setup_entry",
             return_value=True,
         ),
         patch(
-            "custom_components.trimlight.async_unload_entry",
+            "custom_components.trimlight_edge.async_unload_entry",
             return_value=True,
         ),
     ):
@@ -306,10 +306,10 @@ async def test_form_keeps_credentials_after_an_error(hass):
     """A re-shown form carries the pasted values back, trimmed."""
     with (
         patch(
-            "custom_components.trimlight.config_flow.TrimlightApi"
+            "custom_components.trimlight_edge.config_flow.TrimlightApi"
         ) as mock_api_cls,
         patch(
-            "custom_components.trimlight.config_flow.async_get_clientsession",
+            "custom_components.trimlight_edge.config_flow.async_get_clientsession",
             return_value=MagicMock(),
         ),
     ):
@@ -339,18 +339,18 @@ async def test_user_step_strips_pasted_whitespace(hass):
     """Credentials pasted with surrounding whitespace or a newline still work."""
     with (
         patch(
-            "custom_components.trimlight.config_flow.TrimlightApi"
+            "custom_components.trimlight_edge.config_flow.TrimlightApi"
         ) as mock_api_cls,
         patch(
-            "custom_components.trimlight.config_flow.async_get_clientsession",
+            "custom_components.trimlight_edge.config_flow.async_get_clientsession",
             return_value=MagicMock(),
         ),
         patch(
-            "custom_components.trimlight.async_setup_entry",
+            "custom_components.trimlight_edge.async_setup_entry",
             return_value=True,
         ),
         patch(
-            "custom_components.trimlight.async_unload_entry",
+            "custom_components.trimlight_edge.async_unload_entry",
             return_value=True,
         ),
     ):
@@ -391,18 +391,18 @@ async def test_reauth_flow_strips_pasted_whitespace(hass):
 
     with (
         patch(
-            "custom_components.trimlight.config_flow.TrimlightApi"
+            "custom_components.trimlight_edge.config_flow.TrimlightApi"
         ) as mock_api_cls,
         patch(
-            "custom_components.trimlight.config_flow.async_get_clientsession",
+            "custom_components.trimlight_edge.config_flow.async_get_clientsession",
             return_value=MagicMock(),
         ),
         patch(
-            "custom_components.trimlight.async_setup_entry",
+            "custom_components.trimlight_edge.async_setup_entry",
             return_value=True,
         ),
         patch(
-            "custom_components.trimlight.async_unload_entry",
+            "custom_components.trimlight_edge.async_unload_entry",
             return_value=True,
         ),
     ):
@@ -433,10 +433,10 @@ async def test_unknown_validation_error_is_logged(hass, caplog):
     """An unexpected exception during validation is logged, not swallowed."""
     with (
         patch(
-            "custom_components.trimlight.config_flow.TrimlightApi"
+            "custom_components.trimlight_edge.config_flow.TrimlightApi"
         ) as mock_api_cls,
         patch(
-            "custom_components.trimlight.config_flow.async_get_clientsession",
+            "custom_components.trimlight_edge.config_flow.async_get_clientsession",
             return_value=MagicMock(),
         ),
     ):
@@ -469,18 +469,18 @@ async def test_reauth_flow_updates_secret(hass):
 
     with (
         patch(
-            "custom_components.trimlight.config_flow.TrimlightApi"
+            "custom_components.trimlight_edge.config_flow.TrimlightApi"
         ) as mock_api_cls,
         patch(
-            "custom_components.trimlight.config_flow.async_get_clientsession",
+            "custom_components.trimlight_edge.config_flow.async_get_clientsession",
             return_value=MagicMock(),
         ),
         patch(
-            "custom_components.trimlight.async_setup_entry",
+            "custom_components.trimlight_edge.async_setup_entry",
             return_value=True,
         ),
         patch(
-            "custom_components.trimlight.async_unload_entry",
+            "custom_components.trimlight_edge.async_unload_entry",
             return_value=True,
         ),
     ):
@@ -523,10 +523,10 @@ async def test_reauth_flow_rejects_bad_secret(hass):
 
     with (
         patch(
-            "custom_components.trimlight.config_flow.TrimlightApi"
+            "custom_components.trimlight_edge.config_flow.TrimlightApi"
         ) as mock_api_cls,
         patch(
-            "custom_components.trimlight.config_flow.async_get_clientsession",
+            "custom_components.trimlight_edge.config_flow.async_get_clientsession",
             return_value=MagicMock(),
         ),
     ):

@@ -1,0 +1,9 @@
+# The newest Home Assistant the test package offers (2026.10), on the Python it
+# needs (3.14). requirements_test.txt is the oldest stack the tests run on, this
+# is the newest, and CI runs both: they differ where it matters to this
+# integration, such as who owns a device in the registry.
+# Bump all four together.
+pytest==9.0.3
+pytest-asyncio==1.4.0
+pytest-homeassistant-custom-component==0.13.375
+aiohttp==3.14.5
