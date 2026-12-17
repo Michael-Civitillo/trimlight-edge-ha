@@ -106,6 +106,7 @@ def mock_api():
     api.view_effect = AsyncMock(return_value=None)
     api.preview_effect = AsyncMock(return_value=None)
     api.save_effect = AsyncMock(return_value={"id": 99})
+    api.delete_effect = AsyncMock(return_value=None)
     return api
 
 

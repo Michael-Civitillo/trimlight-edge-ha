@@ -497,6 +497,51 @@ class TestSaveEffect:
         assert api._session.request.call_count == 3
 
 
+class TestDeleteEffect:
+    """Tests for the delete_effect method."""
+
+    @pytest.mark.asyncio
+    async def test_posts_the_id_to_the_delete_endpoint(self, api):
+        """The effect goes by its id, as API docs section 14 has it."""
+        mock_resp = _mock_response({"code": 0, "desc": "success"})
+        api._session.request = AsyncMock(return_value=mock_resp)
+
+        assert await api.delete_effect("device_123", 7) is None
+
+        api._session.request.assert_called_once()
+        method, url = api._session.request.call_args.args
+        assert method == "POST"
+        assert url.endswith("/v1/oauth/resources/device/effect/delete")
+        assert api._session.request.call_args.kwargs["json"] == {
+            "deviceId": "device_123",
+            "payload": {"id": 7},
+        }
+
+    @pytest.mark.asyncio
+    async def test_is_not_sent_again_when_it_gets_no_answer(self, api):
+        """A delete cannot be taken back, so it is never repeated blind.
+
+        Whether the first one arrived is for the caller to read off the
+        controller's effect list. A second request could not tell it, and
+        nothing documents whose id that is once the effect has gone.
+        """
+        api._session.request = AsyncMock(side_effect=TimeoutError())
+
+        with pytest.raises(TrimlightApiError) as raised:
+            await api.delete_effect("device_123", 7)
+        assert raised.value.code is None
+        assert api._session.request.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_raises_what_the_cloud_refuses(self, api):
+        mock_resp = _mock_response({"code": 12005, "desc": "The effect does not exist"})
+        api._session.request = AsyncMock(return_value=mock_resp)
+
+        with pytest.raises(TrimlightApiError, match="12005") as raised:
+            await api.delete_effect("device_123", 7)
+        assert raised.value.code == 12005
+
+
 class TestPreviewEffect:
     """Tests for the preview_effect method."""
 

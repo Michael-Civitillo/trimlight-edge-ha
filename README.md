@@ -7,7 +7,7 @@
 
 I built this integration because I have Trimlight Edge lights on my house and wanted to control them from Home Assistant like everything else. No official HA integration existed, so I made one. 🤷‍♂️
 
-This connects to the Trimlight cloud API and exposes each of your controllers as a light entity — on/off, color picker, brightness, and switching between your saved effects. If you have Trimlight Edge lights and run Home Assistant, this is for you.
+This connects to the Trimlight cloud API and exposes each of your controllers as a light entity — on/off, color picker, brightness, and switching between your saved effects. It also comes with a [pattern designer](#-pattern-designer) for your dashboard, so you can make your own patterns without opening the Trimlight app. If you have Trimlight Edge lights and run Home Assistant, this is for you.
 
 ---
 
@@ -18,6 +18,8 @@ This connects to the Trimlight cloud API and exposes each of your controllers as
 - 🔆 Adjust **brightness**
 - 🌈 Switch between any **effects saved on the device** (up to 60)
 - 🎆 **Play a pattern without saving it** — your own colors, or any of the controller's 180 built-in animations, with the [`trimlight_edge.show_pattern`](#-play-a-pattern-without-saving-it) action
+- 🖌️ **Design your own patterns on a dashboard** — the [Pattern Designer card](#-pattern-designer) does what the pattern screen of the Trimlight app does: colors, bulbs for each, an animation, brightness and speed. Try a pattern on the lights, save it on the controller, delete it
+- 💾 **Save and delete effects from automations** with the [`trimlight_edge.save_pattern` and `trimlight_edge.delete_pattern`](#-save-and-delete-patterns-from-automations) actions
 - 🔍 All your devices show up automatically — no manual configuration per device
 - ⚡ Lights show as unavailable in HA when the controller goes offline
 
@@ -84,6 +86,8 @@ Then, either way:
 
 If HACS can't download 2.0 and the message mentions `custom_components/trimlight/manifest.json`, restart Home Assistant and update again.
 
+Once you're on 2.0, the new [Pattern Designer](#-pattern-designer) card is under **Add card** on your dashboards. Reload the browser tab, or close and reopen the Home Assistant app, if it isn't there yet.
+
 ---
 
 ## 🧠 How It Works
@@ -95,6 +99,57 @@ Turning a light on from off switches the controller to manual mode and then tell
 A light its Trimlight timer has lit is also told again what to show, since turning it on from HA takes the controller off its timer.
 
 Authentication uses the official HMAC-SHA256 token scheme from the Trimlight V2 API docs.
+
+---
+
+## 🎨 Pattern Designer
+
+The integration comes with a dashboard card that does what the pattern screen of the Trimlight app does, so you can make, change and delete patterns without opening the app: pick colors, give each a number of bulbs, choose how the pattern moves, try it on the lights, and save it on the controller as one of its effects.
+
+![The Pattern Designer card in light and dark themes: a pattern of red, white and green with a number of bulbs for each, and a pattern with a stretch of bulbs that stay off](images/pattern-designer.png)
+
+*A pattern of your own colors, and one with a stretch of bulbs that stay off. The card follows your light or dark theme.*
+
+**Adding it to a dashboard**
+
+1. Open a dashboard and choose **Edit dashboard**, then **Add card**.
+2. Search for **Trimlight** (on newer versions of Home Assistant, under **By card**) and pick **Trimlight Pattern Designer**.
+3. Save. The card needs no settings.
+
+![The Add card dialog of a dashboard, with Trimlight Pattern Designer found under By card](images/add-card.png)
+
+There is nothing to download and no resource to add: the integration serves the card itself. If the card isn't in the list right after you installed or updated the integration, restart Home Assistant and reload the browser tab (or close and reopen the Home Assistant app).
+
+With more than one controller, the card has a list to choose the light from. To keep it on one light, or to give it a title of your own, set those in the card's editor or in YAML:
+
+```yaml
+type: custom:trimlight-pattern-designer
+entity: light.front_house   # leave out to choose the light on the card
+title: Roofline patterns    # leave out for "Pattern designer"
+```
+
+**Making a pattern**
+
+- **Colors** — tap a color and it becomes the next dot of the pattern. The swatches are the colors of the Trimlight app. **+** opens a color picker for any other color, and the card keeps the ones you picked in that browser. Black is a dark stretch that moves with the pattern. **✕** is for bulbs that stay off whatever the pattern does, like the X dot in the app.
+- **Pattern** — up to 30 dots, and the run of them repeats along the strip. Tap a dot to select it. You can then set how many bulbs it has (1 to 60), tap a color to recolor it, put a dot in before it with **Insert**, or take it out with **Remove**. The strip under the dots shows the run the way the lights repeat it.
+- **Animation**, **Brightness & speed** — how the pattern moves, as in the app. **Built-in animation** at the top of the card switches to the controller's 180 ready-made animations.
+- **Show on lights** plays what is on the card without saving it. With **Show changes on the lights as I make them** switched on, each change goes to the lights as you make it.
+- **Save** stores the pattern on the controller under the name you gave it. From then on it is an effect like any other: it is in the light's effect list, automations can select it, and it is among the patterns in the Trimlight app. Saving it again changes that effect, and **Delete** takes it off the controller.
+
+The list at the top of the card has the effects that are saved on the controller, the ones you made in the Trimlight app included. Pick one to change it, show it or delete it.
+
+![Built-in animations on the card: one being tried on the lights, and a saved one opened to change it](images/built-in-animations.png)
+
+*Built-in animations: one being tried on the lights, and a saved one opened to change it.*
+
+Good to know:
+
+- **A light that is off, or on its Trimlight timer, takes ten to twenty seconds** to show or save a pattern, because the controller has to be brought on first (see How It Works). The card says so before you tap. Like every command from HA, this takes the controller off its timer until you select Timer again in the Trimlight app.
+- **Deleting takes ten to twenty seconds, and the light has to be on.** HA sends the delete and then reads the controller's list until the effect is gone from it, so what the card reports is what the controller did. An effect that one of the controller's timers, its rotation or an overlay uses can't be deleted. Take it out of there in the Trimlight app first.
+- **Names** — a new pattern's name takes up to 16 letters, digits, spaces and apostrophes. Effects that were named in the Trimlight app keep the names they have.
+- **A controller holds 60 effects.** The card shows how many are in use.
+- **More than 60 bulbs of one color** — use two dots of that color.
+- **Comet and wave animations** want more than 5 bulbs of each color, as in the Trimlight app. The card points it out.
 
 ---
 
@@ -134,7 +189,7 @@ Give either `colors` or `builtin`, not both.
 
 | Field | Goes with | What it takes | If you leave it out |
 |---|---|---|---|
-| `colors` | your own pattern | 1 to 30 colors, each `"#RRGGBB"` (in quotes) or `[red, green, blue]` | — |
+| `colors` | your own pattern | 1 to 30 colors, each `"#RRGGBB"` (in quotes) or `[red, green, blue]`. `"skip"` in a color's place is for bulbs that stay off whatever the pattern does | — |
 | `counts` | `colors` | bulbs for each color, 1 to 60, one number per color | 1 bulb each |
 | `mode` | `colors` | how the pattern moves, 0 to 16 (listed below) | 0, static |
 | `builtin` | a built-in animation | its number, 0 to 179 (listed below) | — |
@@ -223,6 +278,70 @@ Good to know:
 
 ---
 
+## 💾 Save and Delete Patterns From Automations
+
+The designer card works through three actions, and automations and scripts can use them too. They are under **Developer Tools → Actions**, next to `trimlight_edge.show_pattern`.
+
+**`trimlight_edge.save_pattern`** saves a pattern on the controller as one of its effects, and shows it. It takes a `name` and the fields [`trimlight_edge.show_pattern`](#-play-a-pattern-without-saving-it) takes:
+
+```yaml
+action: trimlight_edge.save_pattern
+target:
+  entity_id: light.front_house
+data:
+  name: Game Day
+  colors: ["#FF0000", "#FFFFFF", "#0000FF"]
+  counts: [4, 4, 4]
+  mode: 1
+  speed: 60
+  brightness: 200
+```
+
+**`trimlight_edge.delete_pattern`** deletes a saved effect by its name:
+
+```yaml
+action: trimlight_edge.delete_pattern
+target:
+  entity_id: light.front_house
+data:
+  name: Game Day
+```
+
+**`trimlight_edge.get_patterns`** changes nothing. It answers with the effects saved on the controller, each in the fields `save_pattern` takes, so a script can read one, change it and save it again:
+
+```yaml
+action: trimlight_edge.get_patterns
+target:
+  entity_id: light.front_house
+response_variable: saved
+```
+
+```yaml
+light.front_house:
+  patterns:
+    - name: Game Day
+      colors: ["#FF0000", "#FFFFFF", "#0000FF"]
+      counts: [4, 4, 4]
+      mode: 1
+      speed: 60
+      brightness: 200
+      in_use: false        # true when a timer, the rotation or an overlay uses it
+  count: 6                 # effects on the controller, of max_patterns
+  max_patterns: 60
+  reserved_names: ["HA Color"]
+  problem: null            # or why nothing can be saved or deleted right now
+  on_timer: false
+```
+
+Good to know:
+
+- **Saving under a name the controller already has replaces that effect**, so saving a pattern again changes the one effect. Upper and lower case count as the same name. A new name takes up to 16 letters, digits, spaces and apostrophes. The name of an effect the controller already has is taken as it is, so an effect that was named in the Trimlight app can be saved over.
+- **A save is refused when it can't be done safely**, with a message that says why: the name is "HA Color", which the color picker keeps for itself; the controller already holds 60 effects and the name is a new one; the effect with that name is of the other kind (a built-in animation isn't saved over a pattern of colors, or the other way round, so delete it first); or the controller's list of effects can't be relied on at that moment.
+- **Saving shows the pattern too.** For a light that is off, or on its Trimlight timer, that takes ten to twenty seconds, as for `trimlight_edge.show_pattern`.
+- **A delete is sent only to a light that is on**, and never for the effect the lights are showing, or for one that a timer, the rotation or an overlay on the controller uses. HA then reads the controller's list until the effect is gone from it, which takes ten to twenty seconds. If the controller still lists the effect, the action fails and says so.
+
+---
+
 ## 🤖 Example Automations
 
 This is where having your lights in Home Assistant actually pays off — you can tie them into everything else in your smart home.
@@ -287,7 +406,7 @@ The point is — once your Trimlight is in HA, it plays nicely with everything e
 
 ## ⚠️ Known Limitations
 
-- **Patterns started from the Trimlight app** — HA recognises what is running when it is one of your saved effects. A pattern that isn't saved can't be identified, so HA keeps showing the last effect it knew, and the next time HA turns the light on from off it brings that effect back. Save the pattern as an effect in the Trimlight app if you want HA to recognise it.
+- **Patterns started from the Trimlight app** — HA recognises what is running when it is one of your saved effects. A pattern that isn't saved can't be identified, so HA keeps showing the last effect it knew, and the next time HA turns the light on from off it brings that effect back. Save the pattern as an effect, in the Trimlight app or with the [Pattern Designer](#-pattern-designer), if you want HA to recognise it.
 - **Turning on from off takes a few seconds** — a controller that is off has to be sent its commands spaced out (see How It Works). A plain turn-on, or one that names an effect, waits up to nine seconds when HA has just polled the controller, and is otherwise sent at once. One that sets a brightness or a colour takes about ten seconds more: the strip comes on with the effect first and takes the brightness or colour after. An automation waits for `light.turn_on` to finish, so put actions that shouldn't wait before it, or in a `parallel:` block. A light that is already on is not delayed.
 - **Changes made outside HA show up on the next poll** — HA learns what the Trimlight app or a timer did only when it next polls, every 30 seconds, and for a minute after its own commands it doesn't take polls into account. Turning a light on from HA in that time, after starting a pattern in the app, can bring back the effect HA last knew in its place. And if you switch a light off in the app within about 40 seconds of a `light.turn_on` from HA (a brightness, effect or colour change counts too), HA may turn it on again, once: it can't tell that apart from a command the controller never acted on.
 - **Timers and rotating patterns** — the controller is either off, in manual mode, or on its timer, so turning a light on or off from HA takes it off its Trimlight timer until you select Timer again in the app. HA also shows one saved effect at a time: when it turns a light on from off, or takes it off its timer, a rotation through several effects doesn't carry on.

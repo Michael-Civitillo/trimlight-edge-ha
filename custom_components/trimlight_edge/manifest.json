@@ -1,6 +1,7 @@
 {
   "domain": "trimlight_edge",
   "name": "Trimlight Edge",
+  "after_dependencies": ["frontend", "http"],
   "codeowners": ["@Michael-Civitillo"],
   "config_flow": true,
   "dependencies": ["repairs"],

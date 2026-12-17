@@ -10,6 +10,12 @@ worse for Home Assistant, and notes it under ``untried``.
 what it does with a pattern sent through the preview endpoint, which is what
 the ``show_pattern`` action sends. The controller below does that as well.
 
+The actions the pattern designer is built on (``save_pattern``,
+``delete_pattern``) send nothing that was measured as such. The controller
+takes a save the way it was seen to take the saves of a brightness, and a
+delete the way the lab's own tidying up was seen to go; anything else about
+them goes under ``untried``.
+
 The first tests hold it against the runs' own records. The rest set the whole
 integration up against it (API client, poll, light) on a clock that moves
 only when everything is waiting, and turn the light on at every point of the
@@ -40,6 +46,9 @@ from custom_components.trimlight_edge.const import (
     CONF_CLIENT_SECRET,
     DOMAIN,
     HA_COLOR_EFFECT_NAME,
+    SERVICE_DELETE_PATTERN,
+    SERVICE_GET_PATTERNS,
+    SERVICE_SAVE_PATTERN,
     SERVICE_SHOW_PATTERN,
     UPDATE_INTERVAL,
 )
@@ -84,6 +93,12 @@ LISTED_AFTER = 8.0
 # A pattern sent 7.6 s after the command that brought the strip on from off
 # was answered showed, 5 times of 5. Sooner was never tried.
 PATTERN_SHOWN_AFTER = 7.6
+# The deletes that were carried out were the lab's own tidying up: sent to a
+# controller that was on, 5.0 s or more after the command before them was
+# answered, with nothing sent for 5.0 s after, a request to report included.
+# Closer together was only seen to fail: of two deletes 1.3 s apart, both
+# answered with success, the second was not carried out.
+DELETE_CLEAR = 5.0
 
 
 def _custom_effect(effect_id: int, name: str, colours: list[int], brightness: int):
@@ -138,6 +153,11 @@ class _Controller:
         # What the cloud lists as saved, which runs behind the controller.
         self._listed = {effect_id: dict(e) for effect_id, e in self.effects.items()}
         self._to_list: list[tuple[float, int]] = []
+        self._to_unlist: list[tuple[float, int]] = []
+        # When the last command of any kind was answered, and the last delete
+        # it carried out.
+        self._commanded: float | None = None
+        self._deleted: float | None = None
         self._reports: list[tuple[float, dict[str, Any]]] = [
             (float("-inf"), self._detail(on=False, asked=float("-inf")))
         ]
@@ -162,6 +182,22 @@ class _Controller:
 
     def _acts_on(self, label: str, sent: float, answered: float) -> bool:
         """Decide what becomes of a command, the way the runs saw it decided."""
+        before, self._commanded = self._commanded, answered
+        if self._deleted is not None and sent - self._deleted < DELETE_CLEAR:
+            self.untried.append(
+                f"{label} sent {sent - self._deleted:.2f} s after a delete"
+            )
+            return False
+        if label.startswith("delete"):
+            if not self.lit:
+                self.untried.append("a delete sent to a controller that is off")
+                return False
+            if before is not None and sent - before < DELETE_CLEAR:
+                self.untried.append(
+                    f"a delete sent {sent - before:.2f} s after the command"
+                    " before it"
+                )
+                return False
         if self._took_pattern_while_off:
             # The power-on and the pattern, sent again 7 s later, did nothing:
             # 3 times of 3. Nothing else was sent to a controller left so.
@@ -237,6 +273,19 @@ class _Controller:
         self._to_list.append((answered, effect_id))
         return effect_id
 
+    def delete(self, effect_id: int, sent: float, answered: float) -> None:
+        """Delete a saved effect, where a delete was seen to be carried out."""
+        label = f"delete {effect_id}"
+        if effect_id not in self.effects or not self._acts_on(label, sent, answered):
+            self.ignored.append(label)
+            return
+        if effect_id == self.showing:
+            self.untried.append("a delete of the effect the strip is showing")
+        self.acted.append(label)
+        del self.effects[effect_id]
+        self._to_unlist.append((answered, effect_id))
+        self._deleted = answered
+
     @staticmethod
     def as_run(pattern: dict[str, Any]) -> dict[str, Any]:
         """A pattern as the controller reports it once it has taken it.
@@ -308,6 +357,10 @@ class _Controller:
     # -- reports ---------------------------------------------------------- #
 
     def asked_to_report(self, sent: float, answered: float) -> None:
+        if self._deleted is not None and sent - self._deleted < DELETE_CLEAR:
+            self.untried.append(
+                f"asked to report {sent - self._deleted:.2f} s after a delete"
+            )
         if (
             self.lit
             and self._brought_on is not None
@@ -339,11 +392,24 @@ class _Controller:
     def _detail(self, on: bool, asked: float) -> dict[str, Any]:
         still_to_list = []
         for saved_at, effect_id in getattr(self, "_to_list", []):
+            if effect_id not in self.effects:
+                continue  # Deleted again since.
             if asked - saved_at >= LISTED_AFTER:
                 self._listed[effect_id] = dict(self.effects[effect_id])
             else:
                 still_to_list.append((saved_at, effect_id))
         self._to_list = still_to_list
+        # How long a delete takes to show in the list was not timed. It is
+        # taken to be as slow as a save was seen to be.
+        still_to_unlist = []
+        for deleted_at, effect_id in getattr(self, "_to_unlist", []):
+            if effect_id in self.effects:
+                continue  # Its id has gone to an effect saved since.
+            if asked - deleted_at >= LISTED_AFTER:
+                self._listed.pop(effect_id, None)
+            else:
+                still_to_unlist.append((deleted_at, effect_id))
+        self._to_unlist = still_to_unlist
         return {
             "name": "Front House",
             "switchState": 1 if on else 0,
@@ -921,6 +987,9 @@ class _Cloud:
         if path == "device/effect/preview":
             controller.preview(payload, sent, answered)
             return None
+        if path == "device/effect/delete":
+            controller.delete(payload["id"], sent, answered)
+            return None
         raise AssertionError(f"a request the API client is not known to make: {path}")
 
 
@@ -963,14 +1032,27 @@ class _House:
 
     def show_pattern(self, **fields: Any) -> asyncio.Future[Any]:
         """Start a call of the show_pattern action."""
+        return self.action(SERVICE_SHOW_PATTERN, **fields)
+
+    def action(self, service: str, **fields: Any) -> asyncio.Future[Any]:
+        """Start a call of one of the integration's own actions."""
         return asyncio.ensure_future(
             self.hass.services.async_call(
-                DOMAIN,
-                SERVICE_SHOW_PATTERN,
-                {"entity_id": ENTITY_ID, **fields},
-                blocking=True,
+                DOMAIN, service, {"entity_id": ENTITY_ID, **fields}, blocking=True
             )
         )
+
+    async def patterns(self) -> dict[str, Any]:
+        """Return what the get_patterns action answers for the light."""
+        response = await self.hass.services.async_call(
+            DOMAIN, SERVICE_GET_PATTERNS, {"entity_id": ENTITY_ID},
+            blocking=True, return_response=True,
+        )
+        return response[ENTITY_ID]
+
+    @property
+    def effect_list(self) -> list[str]:
+        return self.state.attributes["effect_list"]
 
     async def to_the_poll_and(self, seconds: float) -> None:
         """Let time go by until ``seconds`` after the next poll has begun."""
@@ -1822,3 +1904,367 @@ async def test_turn_off_sent_to_a_light_that_is_off_does_not_cost_the_pattern(
             assert _retries(caplog) == 0, where
             assert house.shows == (STATE_ON, None, brightness), where
             assert took < 20, where
+
+
+# --------------------------------------------------------------------------- #
+# The pattern designer's actions, played against the controller                #
+# --------------------------------------------------------------------------- #
+
+
+def _named(controller: _Controller, name: str) -> list[int]:
+    """Return the ids of the effects the controller keeps under a name."""
+    return [i for i, e in controller.effects.items() if e["name"] == name]
+
+
+async def test_pattern_is_saved_and_shown_whenever_it_is_asked_for(hass, caplog):
+    """``save_pattern`` on a light that is off, wherever in the poll cycle it falls.
+
+    The first call makes the effect and every later one changes it, at a
+    different brightness each time, so each save has to arrive. The strip
+    must end up lit and showing the saved effect: brought on first, then
+    sent the save and the command that shows it, with the power-on the
+    controller swallows the only command that goes astray, without a second
+    try, and with one effect of that name on the controller at the end.
+    """
+    controller = _Controller()
+    async with _house(hass, controller) as house:
+        for n, point in enumerate(_EVERY_POINT_OF_THE_CYCLE):
+            await house.switch_off_and_leave_it()
+            await house.to_the_poll_and(point)
+            controller.watch()
+            asked = house.clock.now
+            brightness = 230 - n % 3 * 60
+
+            await house.clock.until(
+                house.action(SERVICE_SAVE_PATTERN, name="Game Day", **_own(brightness))
+            )
+            took = house.clock.now - asked
+            # Long enough for a second try to have been made, were one needed.
+            await house.clock.run(2 * UPDATE_INTERVAL + 10)
+
+            where = f"{point} s into the poll cycle: {controller.story()}"
+            assert _named(controller, "Game Day") == [3], where
+            assert controller.lit, where
+            assert controller.showing == 3, where
+            assert controller.pattern == _own_run(brightness), where
+            # Brought on with what it last showed, which is the pattern
+            # itself from the second go on.
+            assert controller.acted == [
+                "view 3" if n else "view 1", "on", f"save 3 at {brightness}", "view 3",
+            ], where
+            assert controller.ignored == ["on"], where
+            # Never closer behind a poll than the turn-ons that worked.
+            assert min(controller.clearances) >= PROVEN_CLEAR, where
+            assert controller.untried == [], where
+            assert _retries(caplog) == 0, where
+            assert house.shows == (STATE_ON, "Game Day", brightness), where
+            assert house.effect_list == ["NEW YEAR", "VALENTINE'S DAY", "Game Day"], where
+            # Up to 9 s to get clear of a poll, 7 s for the strip to come on.
+            assert took < 20, where
+
+        assert "may not have stored" not in caplog.text
+
+
+async def test_new_pattern_the_controller_lost_is_saved_at_the_second_try(hass, caplog):
+    """The strip is not brought on with a pattern the controller may not have.
+
+    The Trimlight app asks the controller to report while the strip is
+    coming on, which Home Assistant cannot see. The power-on, the save and
+    the command that shows the effect are then all lost, with the cloud
+    answering each with success, and the save with an id for an effect the
+    controller does not have. The next report shows the controller off, and
+    it all goes out once more. Nothing but Home Assistant's own save says
+    that the pattern exists, and an effect the controller does not have
+    lights nothing: so the second try brings the strip on with a second
+    power-on in its place, and the save then reaches a controller that is on.
+    """
+    controller = _Controller()
+    async with _house(hass, controller) as house:
+        await house.switch_off_and_leave_it()
+        await house.to_the_poll_and(12.0)
+        controller.watch()
+
+        saving = house.action(SERVICE_SAVE_PATTERN, name="Game Day", **_own(200))
+        for _ in range(200):
+            if controller.lit:
+                break
+            await house.clock.run(0.25)
+        assert controller.lit, controller.story()
+        await house.clock.run(3.0)
+        controller.asked_to_report(house.clock.now - 0.31, house.clock.now)
+        await house.clock.until(saving)
+        assert not controller.lit, controller.story()
+        # Lost, and answered with an id all the same.
+        assert _named(controller, "Game Day") == [], controller.story()
+        assert house.shows == (STATE_ON, "Game Day", 200)
+
+        controller.watch()
+        await house.clock.run(2 * UPDATE_INTERVAL + 30)
+        assert controller.lit, controller.story()
+        assert _named(controller, "Game Day") == [3], controller.story()
+        assert controller.showing == 3, controller.story()
+        assert controller.pattern == _own_run(200), controller.story()
+        assert controller.acted == [
+            "on", "on", "save 3 at 200", "view 3",
+        ], controller.story()
+        assert controller.untried == [], controller.story()
+        assert _retries(caplog) == 1
+        assert house.shows == (STATE_ON, "Game Day", 200)
+
+        await house.clock.run(3 * UPDATE_INTERVAL)
+        assert house.effect_list == ["NEW YEAR", "VALENTINE'S DAY", "Game Day"]
+        assert "may not have stored" not in caplog.text
+
+
+async def test_pattern_is_saved_on_a_light_that_is_on_at_once(hass, caplog):
+    """On a lit strip there is nothing to wait for, wherever the poll is.
+
+    Two patterns saved in turn, each over itself from the second time on.
+    The effect list has each from the moment it is saved, through the
+    seconds the controller's own list takes to catch up, and never twice.
+    """
+    controller = _Controller()
+    async with _house(hass, controller) as house:
+        await house.switch_off_and_leave_it()
+        await house.to_the_poll_and(12.0)
+        await house.clock.until(house.call("turn_on"))
+        await house.clock.run(2 * UPDATE_INTERVAL)
+        assert controller.lit
+
+        saved: dict[str, int] = {}
+        saved_at: dict[str, int] = {}
+        for n, point in enumerate((0.0, 0.31, 0.62, 0.92, 2.0, 2.73, 5.0, 12.0, 29.0)):
+            await house.to_the_poll_and(point)
+            controller.watch()
+            asked = house.clock.now
+            brightness = 230 - n % 3 * 60
+            name, fields, run = (
+                ("Game Day", _own, _own_run) if n % 2 else ("Aurora", _built_in, _built_in_run)
+            )
+            # A new effect gets the next id; saved again, it keeps its own.
+            effect_id = saved.setdefault(name, 3 + len(saved))
+            saved_at[name] = brightness
+
+            await house.clock.until(
+                house.action(SERVICE_SAVE_PATTERN, name=name, **fields(brightness))
+            )
+            took = house.clock.now - asked
+
+            where = f"{point} s into the poll cycle: {controller.story()}"
+            assert _named(controller, name) == [effect_id], where
+            assert controller.showing == effect_id, where
+            assert controller.pattern == run(brightness), where
+            assert controller.acted == [
+                "on", f"save {effect_id} at {brightness}", f"view {effect_id}",
+            ], where
+            assert controller.ignored == [], where
+            assert controller.untried == [], where
+            assert house.shows == (STATE_ON, name, brightness), where
+            assert house.effect_list.count(name) == 1, where
+            # Three commands, behind a poll's own three requests at the most.
+            assert took < 5, where
+            # Past the poll that was under way, so that the next is the next.
+            await house.clock.run(UPDATE_INTERVAL / 2)
+
+        await house.clock.run(3 * UPDATE_INTERVAL + 10)
+        assert _retries(caplog) == 0
+        assert house.effect_list == ["NEW YEAR", "VALENTINE'S DAY", "Aurora", "Game Day"]
+        assert "may not have stored" not in caplog.text
+        described = {p["name"]: p for p in (await house.patterns())["patterns"]}
+        assert described["Game Day"] == {
+            "name": "Game Day", "colors": ["#0000FF", "#FFC800"], "counts": [4, 4],
+            "mode": 0, "speed": 100, "brightness": saved_at["Game Day"],
+            "in_use": False,
+        }
+        assert described["Aurora"] == {
+            "name": "Aurora", "builtin": 42, "pixel_len": 10, "reverse": False,
+            "speed": 100, "brightness": saved_at["Aurora"], "in_use": False,
+        }
+
+
+async def test_brightness_and_effect_changes_work_on_a_saved_pattern(hass, caplog):
+    """A saved pattern is an effect like any other from the moment it is saved.
+
+    The brightness slider saves into it, by the id the save came back with,
+    before the controller's own list has it. Picking another effect and then
+    the pattern again shows it at that brightness.
+    """
+    controller = _Controller()
+    async with _house(hass, controller) as house:
+        await house.switch_off_and_leave_it()
+        await house.to_the_poll_and(12.0)
+        await house.clock.until(
+            house.action(SERVICE_SAVE_PATTERN, name="Game Day", **_own(200))
+        )
+        await house.clock.until(house.call("turn_on", **{ATTR_BRIGHTNESS: 90}))
+        assert controller.pattern == _own_run(90), controller.story()
+        await house.clock.until(house.call("turn_on", **{ATTR_EFFECT: "NEW YEAR"}))
+        assert controller.showing == 1, controller.story()
+        await house.clock.until(house.call("turn_on", **{ATTR_EFFECT: "Game Day"}))
+        await house.clock.run(3 * UPDATE_INTERVAL)
+
+        assert controller.showing == 3, controller.story()
+        assert controller.pattern == _own_run(90), controller.story()
+        assert _named(controller, "Game Day") == [3]
+        assert controller.untried == [], controller.story()
+        assert _retries(caplog) == 0
+        assert house.shows == (STATE_ON, "Game Day", 90)
+
+
+async def test_effect_is_deleted_and_seen_gone_wherever_the_poll_is(hass, caplog):
+    """``delete_pattern`` at every point of the poll cycle, on a strip that is lit.
+
+    Each delete has to reach the controller the way the lab's own did: no
+    closer than five seconds behind another command, and with no request to
+    report in the five seconds after it, the poll's included. The call
+    returns once the controller's list no longer has the effect, which is
+    when Home Assistant's own stops having it, and nothing about the strip
+    changes.
+    """
+    points = _EVERY_POINT_OF_THE_CYCLE[::3]
+    spares = [
+        _custom_effect(10 + n, f"SPARE {n}", [0x00FF00], 255) for n in range(len(points))
+    ]
+    controller = _Controller(effects=(NEW_YEAR, VALENTINES_DAY, *spares))
+    async with _house(hass, controller) as house:
+        await house.switch_off_and_leave_it()
+        await house.to_the_poll_and(12.0)
+        await house.clock.until(house.call("turn_on"))
+        await house.clock.run(2 * UPDATE_INTERVAL)
+        assert controller.lit
+
+        for n, point in enumerate(points):
+            await house.to_the_poll_and(point)
+            controller.watch()
+            asked = house.clock.now
+
+            await house.clock.until(
+                house.action(SERVICE_DELETE_PATTERN, name=f"SPARE {n}")
+            )
+            took = house.clock.now - asked
+
+            where = f"{point} s into the poll cycle: {controller.story()}"
+            assert 10 + n not in controller.effects, where
+            assert controller.acted == [f"delete {10 + n}"], where
+            assert controller.ignored == [], where
+            assert controller.untried == [], where
+            assert f"SPARE {n}" not in house.effect_list, where
+            assert (await house.patterns())["problem"] is None, where
+            assert controller.lit and controller.showing == 1, where
+            # The wait for the list, which lags a delete, twice over.
+            assert took < 25, where
+            # Past the poll that was under way, so that the next is the next.
+            await house.clock.run(UPDATE_INTERVAL / 2)
+
+        await house.clock.run(2 * UPDATE_INTERVAL)
+        assert house.effect_list == ["NEW YEAR", "VALENTINE'S DAY"]
+        assert house.shows == (STATE_ON, "NEW YEAR", 171)
+        assert "still lists" not in caplog.text
+
+
+@pytest.mark.parametrize("after", [0.0, 0.5, 2.0, 4.0, 6.5, 10.0])
+async def test_delete_that_closely_follows_another_command_is_not_lost(
+    hass, caplog, after
+):
+    """A delete straight after a command, and what comes straight after one.
+
+    The pattern designer sends them close together: a pattern is shown and
+    the effect it took the place of deleted, or one effect deleted after
+    another, and the light switched off behind it.
+    """
+    spares = [_custom_effect(10 + n, f"SPARE {n}", [0x00FF00], 255) for n in range(2)]
+    controller = _Controller(effects=(NEW_YEAR, VALENTINES_DAY, *spares))
+    async with _house(hass, controller) as house:
+        await house.switch_off_and_leave_it()
+        await house.to_the_poll_and(12.0)
+        await house.clock.until(house.call("turn_on", **{ATTR_EFFECT: "SPARE 0"}))
+        await house.clock.run(after)
+        await house.clock.until(house.show_pattern(**_own(200)))
+        await house.clock.run(after)
+        first = house.action(SERVICE_DELETE_PATTERN, name="SPARE 0")
+        second = house.action(SERVICE_DELETE_PATTERN, name="SPARE 1")
+        off = house.call("turn_off")
+        await house.clock.until(first)
+        await house.clock.until(second)
+        await house.clock.until(off)
+        await house.clock.run(2 * UPDATE_INTERVAL)
+
+        assert sorted(controller.effects) == [1, 2], controller.story()
+        assert not controller.lit, controller.story()
+        assert controller.untried == [], controller.story()
+        assert house.effect_list == ["NEW YEAR", "VALENTINE'S DAY"]
+        assert house.state.state == STATE_OFF
+        assert _retries(caplog) == 0
+
+
+async def test_delete_the_controller_missed_is_reported_and_can_be_repeated(
+    hass, caplog
+):
+    """Home Assistant takes the light for on, and it has been switched off.
+
+    From the Trimlight app, since the last poll. A controller that is off
+    does not carry a delete out, and the cloud answers success all the same.
+    The list says so: the call fails, the effect is still in the effect
+    list, and the light is shown off, as the same report has it. Lit again,
+    the effect is deleted.
+    """
+    spare = _custom_effect(10, "SPARE", [0x00FF00], 255)
+    controller = _Controller(effects=(NEW_YEAR, VALENTINES_DAY, spare))
+    async with _house(hass, controller) as house:
+        await house.switch_off_and_leave_it()
+        await house.to_the_poll_and(12.0)
+        await house.clock.until(house.call("turn_on"))
+        await house.clock.run(3 * UPDATE_INTERVAL)
+        assert house.state.state == STATE_ON
+
+        await house.to_the_poll_and(5.0)
+        controller.use_the_app(house.clock.now)
+        with pytest.raises(HomeAssistantError, match="still lists 'SPARE'"):
+            await house.clock.until(house.action(SERVICE_DELETE_PATTERN, name="SPARE"))
+
+        assert 10 in controller.effects
+        assert "SPARE" in house.effect_list
+        assert house.state.state == STATE_OFF
+        assert (await house.patterns())["problem"] is None
+
+        await house.clock.run(UPDATE_INTERVAL)
+        await house.clock.until(house.call("turn_on"))
+        await house.clock.run(2 * UPDATE_INTERVAL)
+        controller.watch()
+        await house.clock.until(house.action(SERVICE_DELETE_PATTERN, name="SPARE"))
+        assert 10 not in controller.effects, controller.story()
+        assert controller.untried == [], controller.story()
+        assert house.effect_list == ["NEW YEAR", "VALENTINE'S DAY"]
+
+
+async def test_saved_pattern_can_be_deleted_and_saved_again(hass, caplog):
+    """The designer's whole round: save, show something else, delete, save anew.
+
+    The pattern deleted seconds after it was saved is found by the id the
+    save came back with, and the name is free again once the list has shown
+    the effect gone, so the second save makes a new effect and no twin.
+    """
+    controller = _Controller()
+    async with _house(hass, controller) as house:
+        await house.switch_off_and_leave_it()
+        await house.to_the_poll_and(12.0)
+        await house.clock.until(
+            house.action(SERVICE_SAVE_PATTERN, name="Game Day", **_own(200))
+        )
+        assert _named(controller, "Game Day") == [3]
+        await house.clock.until(house.call("turn_on", **{ATTR_EFFECT: "NEW YEAR"}))
+        await house.clock.until(house.action(SERVICE_DELETE_PATTERN, name="Game Day"))
+        assert _named(controller, "Game Day") == [], controller.story()
+        assert house.effect_list == ["NEW YEAR", "VALENTINE'S DAY"]
+
+        await house.clock.until(
+            house.action(SERVICE_SAVE_PATTERN, name="Game Day", **_built_in(120))
+        )
+        await house.clock.run(3 * UPDATE_INTERVAL)
+
+        assert len(_named(controller, "Game Day")) == 1, controller.story()
+        assert controller.pattern == _built_in_run(120), controller.story()
+        assert controller.untried == [], controller.story()
+        assert house.effect_list == ["NEW YEAR", "VALENTINE'S DAY", "Game Day"]
+        assert house.shows == (STATE_ON, "Game Day", 120)
+        assert _retries(caplog) == 0

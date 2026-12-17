@@ -333,3 +333,24 @@ class TrimlightApi:
             {"deviceId": device_id, "payload": effect_payload},
             attempts=1 if is_create else API_MAX_REQUEST_ATTEMPTS,
         )
+
+    async def delete_effect(self, device_id: str, effect_id: int) -> None:
+        """Delete a saved effect from the device by its ID (API docs section 14).
+
+        Like every command, the cloud answers this one with success whether
+        or not the controller carries it out. The first long run of
+        scripts/trimlight_lab.py left an effect behind that way, so the
+        caller sends it only to a controller that is on, and reads the
+        controller's effect list afterwards to see it gone.
+
+        Sent once, like a create. A delete cannot be taken back, and whether
+        an id whose effect has just gone can by then belong to another one
+        is nothing the API documents. The list the caller reads says what a
+        request that got no answer did, which a second request could not.
+        """
+        await self._request(
+            "POST",
+            "/v1/oauth/resources/device/effect/delete",
+            {"deviceId": device_id, "payload": {"id": effect_id}},
+            attempts=1,
+        )

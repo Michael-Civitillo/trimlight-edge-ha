@@ -62,7 +62,7 @@
       "fields": {
         "colors": {
           "name": "Colors",
-          "description": "Up to 30 colors, each as a hex string like \"#FF0000\" or as a list of red, green and blue. The run of colors repeats along the strip."
+          "description": "Up to 30 colors, each as a hex string like \"#FF0000\" or as a list of red, green and blue. The run of colors repeats along the strip. Put \"skip\" in a color's place for bulbs that stay off whatever the pattern does."
         },
         "counts": {
           "name": "Bulbs per color",
@@ -93,6 +93,62 @@
           "description": "The brightness of the pattern, from 1 to 255. Left out, the light keeps the brightness it has."
         }
       }
+    },
+    "save_pattern": {
+      "name": "Save pattern",
+      "description": "Saves a pattern on the controller as one of its effects, and shows it. It then appears in the light's effect list. An effect that already has the name is replaced. Give either colors, for a pattern of your own, or one of the built-in animations.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "The name to save the pattern under. Give the name of an effect the controller already has to save over that effect. A new name can have up to 16 letters, digits, spaces and apostrophes. Upper and lower case count as the same name."
+        },
+        "colors": {
+          "name": "Colors",
+          "description": "Up to 30 colors, each as a hex string like \"#FF0000\" or as a list of red, green and blue. The run of colors repeats along the strip. Put \"skip\" in a color's place for bulbs that stay off whatever the pattern does."
+        },
+        "counts": {
+          "name": "Bulbs per color",
+          "description": "How many bulbs each color gets, from 1 to 60: one number for each color, in the same order. Left out, every color gets one bulb."
+        },
+        "mode": {
+          "name": "Mode",
+          "description": "How a pattern of your own moves. In YAML, give its number, from 0 to 16. Left out, the pattern stands still."
+        },
+        "builtin": {
+          "name": "Built-in animation",
+          "description": "The number of one of the controller's built-in animations, from 0 to 179, in place of colors. The integration's README lists them."
+        },
+        "pixel_len": {
+          "name": "Pixel length",
+          "description": "For a built-in animation: its pixel length, from 1 to 90. Left out, it is 10."
+        },
+        "reverse": {
+          "name": "Reverse",
+          "description": "For a built-in animation: run it in the other direction."
+        },
+        "speed": {
+          "name": "Speed",
+          "description": "How fast the pattern moves, from 0 to 255. Left out, it is 127."
+        },
+        "brightness": {
+          "name": "Brightness",
+          "description": "The brightness of the pattern, from 1 to 255. Left out, the light keeps the brightness it has."
+        }
+      }
+    },
+    "delete_pattern": {
+      "name": "Delete pattern",
+      "description": "Deletes one of the effects saved on the controller. The light has to be on, and the effect must not be the one it is showing, nor one that a timer, the rotation of patterns or an overlay on the controller uses. Home Assistant waits to see the effect gone from the controller, which takes ten to twenty seconds.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "The name of the saved effect, as the light's effect list shows it."
+        }
+      }
+    },
+    "get_patterns": {
+      "name": "Get patterns",
+      "description": "Returns the effects saved on the controller, each described by the fields that Save pattern takes, with whether the controller's timers use it."
     }
   },
   "selector": {
