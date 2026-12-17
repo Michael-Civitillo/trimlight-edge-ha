@@ -7,31 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.0.0] - Unreleased
 
-This integration's domain is now `trimlight_edge`. It was `trimlight`, the name Home Assistant 2026.12 gave its own built-in integration for the Edge Pro, which is why Home Assistant labelled this one "Custom integration that replaces a Core component" and why the built-in one could not be used beside it. The move changes nothing about how the lights work. What you set up moves over by itself or with one click, and your lights keep their names, entity ids, areas and history. The [README](https://github.com/Michael-Civitillo/trimlight-edge-ha#-upgrading-from-1x-to-20) has the steps.
+🎉 **You can now design your own light patterns right in Home Assistant, no Trimlight app needed.** That's the big news in 2.0. The other news is housekeeping: the integration has a new name under the hood, and that takes a minute of your time when you update.
 
-This version also brings a pattern designer for the dashboard: what the pattern screen of the Trimlight app does, in Home Assistant. Patterns can be made, changed, saved on the controller and deleted from it without opening the app.
+### 🎨 Meet the Pattern Designer
 
-Saving a pattern uses the two commands the color picker and the brightness slider have always sent: save the effect, then show it. Deleting an effect, and bulbs that stay off, are new: they are sent the way Trimlight's API documentation describes them and were tested against a simulated controller, not yet on a real one. If your controller does something else with them, please open an issue.
+Want a new look for the house? You don't have to reach for the Trimlight app anymore. There's a new **Trimlight Pattern Designer** card for your dashboard, and it does what the app's pattern screen does:
 
-### Changed
-- **The domain is `trimlight_edge`.** HACS installs this version into a folder of its own, `custom_components/trimlight_edge`, and leaves the old one where it is. Coming from 1.6.0, update and restart: once Home Assistant has started, the old version hands your setup to this one. Coming from 1.5.0 or older, update, restart, and add **Trimlight Edge** under Settings → Devices & Services: it offers to move your setup in place of asking for credentials. Until the old folder is gone that list can show Trimlight Edge twice; the one that asks for a Client ID is the old one
-- **The action is `trimlight_edge.show_pattern`.** Automations and scripts that call `trimlight.show_pattern` need that one change. The old name stops working with the move
-- Debug logging set up in `configuration.yaml` now goes by `custom_components.trimlight_edge`
-- `scripts/trimlight_lab.py` finds the credentials of an entry under either domain
-- The tests now run on two versions of Home Assistant: the oldest they have always run on (2024.12, Python 3.12 and 3.13) and the newest the test package offers (2026.10, Python 3.14, from `requirements_test_current.txt`). Moving a device to another entry works differently in the two, and the takeover has to get both right
+- 🖌️ **Pick your colors:** the swatches you know from the Trimlight app, or any color you like
+- 💡 **Decide how many bulbs each color gets,** and leave some bulbs off if you want gaps
+- 💫 **Choose how it moves:** chase, comet, wave, stars, strobe and more, at the speed and brightness you want. Or pick one of the controller's 180 built-in animations
+- 👀 **Try it on your lights** before you save anything
+- 💾 **Save it,** and it's one of your light's effects from then on: in the effect list, in your automations, and in the Trimlight app too
+- 🧹 **Change or delete what's already there,** including the patterns you made in the Trimlight app
 
-### Added
-- A setup made by a 1.x version is taken over. This version makes an entry of its own for the account, moves the old entry's devices and lights to it and removes the old entry. The lights are the same registry entries afterwards, so entity ids, names, icons, areas, history and the lights you disabled yourself stay as they were, and so do the entry's title and system options. A title that still holds the whole Client ID, which an entry last set up by 1.4.1 or older has, is shortened to its last four characters on the way and is not written to the log. Neither your Client ID nor your Client Secret is asked for, and the cloud is not asked anything to make the move: if it cannot be reached just then, the lights show as unavailable until it can. An Edge Pro set up with Home Assistant's built-in integration is left alone
-- A repair, *Files from Trimlight Edge 1.x can be removed*, once nothing is left on the old version. Submitting it deletes `custom_components/trimlight`, which HACS leaves behind, after checking that the folder holds this integration's old version and nothing else, and that no account has been set up with the old version again in the meantime. Until that folder is gone and Home Assistant has restarted, the built-in Trimlight integration still cannot be used
-- A **Trimlight Pattern Designer** card for dashboards. Pick colors from the palette of the Trimlight app or any other color, give each of up to 30 dots a number of bulbs, choose one of the 17 animations or one of the controller's 180 built-in ones, set brightness and speed, try the pattern on the lights, save it under a name, and delete it. Effects made in the Trimlight app can be opened, changed and deleted the same way. The integration serves the card itself, so there is nothing to download and no resource to add: once the integration is updated and Home Assistant restarted, it is under **Add card**. The [README](https://github.com/Michael-Civitillo/trimlight-edge-ha#-pattern-designer) shows how to add and use it
-- A `trimlight_edge.save_pattern` action that saves a pattern on the controller as one of its effects, under a name, and shows it. It takes a `name` and the fields of `trimlight_edge.show_pattern`. An effect that already has the name is replaced, so saving again changes the one effect
-- A `trimlight_edge.delete_pattern` action that deletes a saved effect by its name. Trimlight's cloud answers "success" whether or not a controller acts on a command, so Home Assistant reads the controller's list of effects after the delete until the effect is gone from it, and the action fails if it is still there. A delete is sent only to a light that is on, and never for the effect the lights are showing or for one that a timer, the rotation of patterns or an overlay on the controller uses
-- A `trimlight_edge.get_patterns` action that returns the effects saved on the controller, each in the fields `trimlight_edge.save_pattern` takes
-- `"skip"` in the `colors` of `trimlight_edge.show_pattern` and `trimlight_edge.save_pattern`, for bulbs that stay off whatever the pattern does: the dot with the X in the Trimlight app
+<img src="https://raw.githubusercontent.com/Michael-Civitillo/trimlight-edge-ha/v2.0.0/images/pattern-designer.png" alt="The Trimlight Pattern Designer card in light and dark themes" width="640">
 
-### If something goes wrong
-- If HACS cannot download this version and the message mentions `custom_components/trimlight/manifest.json`, restart Home Assistant and update again
-- If the repair does not appear, an entry of the old version is still there. One you had disabled is not moved for you: enable it, or delete it
+There's nothing extra to install. Once you've updated and restarted, open a dashboard, choose **Edit dashboard**, then **Add card**, and search for **Trimlight**. If the card isn't there yet, reload the browser tab or reopen the Home Assistant app.
+
+More of an automations person? Saving, deleting and listing patterns work as actions too, and a pattern sent from an automation can now have bulbs that stay off. The README shows [how to use the card](https://github.com/Michael-Civitillo/trimlight-edge-ha#-pattern-designer) and [the new actions](https://github.com/Michael-Civitillo/trimlight-edge-ha#-save-and-delete-patterns-from-automations).
+
+One heads-up: saving a pattern uses the same commands the color picker has used all along. Deleting a pattern and bulbs that stay off are new, and so far they've been tested against a simulated controller, not on real lights. If either one acts up on yours, please [open an issue](https://github.com/Michael-Civitillo/trimlight-edge-ha/issues).
+
+### 🏷️ Why the new name?
+
+Short version: two integrations ended up with the same name.
+
+Home Assistant 2026.12 added a **Trimlight** integration of its own. It isn't this one. It's for the Edge Pro and talks to the controller over your home network, while this one is for the Edge and goes through Trimlight's cloud. But it goes by the same internal name this integration has always had: `trimlight` (Home Assistant calls that the *domain*).
+
+Home Assistant can't run two integrations under one name. So it started labelling this one a "Custom integration that replaces a Core component", and the built-in one couldn't be used at all while this one was installed. The fix was to give this integration a name of its own, and from 2.0 on that name is `trimlight_edge`. Now the two can live side by side.
+
+On the surface nothing changes. It's still **Trimlight Edge**, your lights keep their names, entity IDs, areas and history, and you won't be asked for your Client ID or Client Secret again.
+
+### 🚚 Updating from 1.x
+
+Renames are a hassle, so the update does nearly all of the moving for you:
+
+1. **Update in HACS and restart Home Assistant.**
+   - **On 1.6.0?** Nothing more to do here. Your setup moves over by itself shortly after Home Assistant has started.
+   - **On 1.5.0 or older?** One more step: go to **Settings → Devices & Services → Add Integration**, pick **Trimlight Edge**, and submit when it offers to move your setup. If it asks for a Client ID, you picked the old version: close it and pick the other Trimlight Edge in the list.
+2. **Let Home Assistant clean up.** HACS leaves the old version's files behind. **Settings → Repairs** shows *Files from Trimlight Edge 1.x can be removed*: submit it, and restart Home Assistant when it suits you. After that restart, the old name is free for Home Assistant's own Trimlight integration.
+3. **Rename one action, if you use it.** `trimlight.show_pattern` is now `trimlight_edge.show_pattern`, and the old name no longer works, so change it in your automations and scripts. If you set up debug logging for this integration in `configuration.yaml`, that's `custom_components.trimlight_edge` now.
+
+The README has [the full upgrade guide](https://github.com/Michael-Civitillo/trimlight-edge-ha#-upgrading-from-1x-to-20).
+
+### 🛟 If something goes wrong
+
+- **HACS can't download the update,** and the message mentions `custom_components/trimlight/manifest.json`: restart Home Assistant and update again.
+- **The clean-up doesn't show up under Repairs:** something is still set up with the old version. Coming from 1.5.0 or older, check that you did the extra part of step 1. Otherwise it's most likely an entry you once disabled: enable it or delete it.
+- **Anything else:** please [open an issue](https://github.com/Michael-Civitillo/trimlight-edge-ha/issues).
+
+Have fun with it! ✨
 
 ## [1.6.0] - 2026-12-14
 
