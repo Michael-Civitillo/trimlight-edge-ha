@@ -18,7 +18,11 @@ from homeassistant.helpers.typing import ConfigType
 from .api import TrimlightApi, mask_id
 from .const import CONF_CLIENT_ID, CONF_CLIENT_SECRET, DOMAIN, ENTRY_TITLE
 from .coordinator import TrimlightCoordinator
-from .takeover import async_check_legacy_folder, async_take_over
+from .takeover import (
+    async_check_legacy_folder,
+    async_take_over,
+    async_watch_legacy_entries,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,6 +43,7 @@ type TrimlightConfigEntry = ConfigEntry[TrimlightCoordinator]
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up what the integration has once, whatever its entries."""
     await _async_serve_card(hass)
+    async_watch_legacy_entries(hass)
     return True
 
 

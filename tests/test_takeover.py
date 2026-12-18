@@ -891,6 +891,67 @@ async def test_the_folder_is_not_pointed_out_while_it_is_still_in_use(
     assert _folder_issue(hass) is None
 
 
+async def test_deleting_the_last_old_entry_brings_the_repair_up_at_once(
+    hass, cloud, old_folder
+):
+    """Old entries the takeover leaves alone hold the repair up until they go.
+
+    Here two accounts were disabled on the old version, so neither is moved.
+    The repair comes up as soon as the user has deleted both, not at the
+    next restart.
+    """
+    _old_light(hass, _old_entry(hass))
+    cabin = _old_entry(
+        hass, OTHER_CLIENT_ID, title="Cabin", disabled_by=ConfigEntryDisabler.USER
+    )
+    shed = _old_entry(
+        hass, "00112233445566778899", title="Shed", disabled_by=ConfigEntryDisabler.USER
+    )
+
+    with _installed(old_folder):
+        await _set_up(hass, _new_entry(hass))
+        assert _folder_issue(hass) is None
+
+        await hass.config_entries.async_remove(cabin.entry_id)
+        await hass.async_block_till_done()
+        assert _folder_issue(hass) is None
+
+        await hass.config_entries.async_remove(shed.entry_id)
+        await hass.async_block_till_done()
+
+    issue = _folder_issue(hass)
+    assert issue is not None
+    assert issue.translation_placeholders == {"folder": str(old_folder)}
+
+
+async def test_deleting_the_built_in_integrations_entry_checks_nothing(
+    hass, cloud, old_folder
+):
+    """An Edge Pro entry of Home Assistant's own integration is not a 1.x one."""
+    _old_entry(hass, OTHER_CLIENT_ID, disabled_by=ConfigEntryDisabler.USER)
+    edge_pro = MockConfigEntry(
+        domain=LEGACY_DOMAIN, data={"host": "192.0.2.10", "did": "1", "mac": "aa"}
+    )
+    edge_pro.add_to_hass(hass)
+
+    with (
+        _installed(old_folder),
+        patch.object(
+            takeover,
+            "async_check_legacy_folder",
+            wraps=takeover.async_check_legacy_folder,
+        ) as check,
+    ):
+        await _set_up(hass, _new_entry(hass))
+        check.reset_mock()
+
+        await hass.config_entries.async_remove(edge_pro.entry_id)
+        await hass.async_block_till_done()
+
+    check.assert_not_called()
+    assert _folder_issue(hass) is None
+
+
 async def test_something_elses_folder_is_not_pointed_out(hass, cloud, old_folder):
     """A custom integration of that name that is not this one is not ours."""
     (old_folder / "manifest.json").write_text(

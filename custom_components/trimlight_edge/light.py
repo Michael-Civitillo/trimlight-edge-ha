@@ -45,6 +45,7 @@ from .const import (
     EFFECT_MODE_STATIC,
     HA_COLOR_EFFECT_NAME,
     PATTERN_MAX_SAVED,
+    PATTERN_NAME_MAX_LENGTH,
     SCHEDULE_REPETITION_EVERYDAY,
     SCHEDULE_REPETITION_TODAY,
     SCHEDULE_REPETITION_WEEKDAYS,
@@ -232,6 +233,18 @@ def _effect_category(effect: dict[str, Any]) -> int | None:
     if has_pixel_len and not has_pixels:
         return EFFECT_CATEGORY_BUILTIN
     return effect.get("category")
+
+
+def _fit_for_a_new_effect(name: str) -> bool:
+    """Whether a pattern can be saved as a new effect under ``name`` as it is.
+
+    That is a name ``pattern.pattern_name`` takes and gives back unchanged.
+    One that only saves over the effect that has it, to the letter, is not.
+    """
+    try:
+        return pattern_name(name) == name
+    except vol.Invalid:
+        return False
 
 
 def _hs_to_api_color(hs: tuple[float, float]) -> int:
@@ -1142,7 +1155,8 @@ class TrimlightLight(
         Raises ServiceValidationError when the pattern cannot be saved
         without risking what the controller keeps: when its list of effects
         cannot be relied on, when the name is not free and not one effect's
-        to replace either, or when the controller is full.
+        to replace either, when it would be a new effect under a name that
+        only an effect already there may keep, or when the controller is full.
         """
         problem = self._effects_problem()
         if problem is not None:
@@ -1187,6 +1201,16 @@ class TrimlightLight(
                 f" '{name}' is on the controller: saving one got no answer"
                 " moments ago, and the controller's list has not caught up."
                 " Try again in a minute."
+            )
+        if not _fit_for_a_new_effect(name):
+            # Let through to save over the effect that had it, to the letter
+            # (see _name_to_save), and that effect has left the list since:
+            # deleted or renamed in the Trimlight app.
+            raise ServiceValidationError(
+                f"The effect '{name}' is no longer on the controller, and a"
+                " new one is not saved under that name. Save the pattern"
+                f" under a name of up to {PATTERN_NAME_MAX_LENGTH} letters,"
+                " digits, spaces and apostrophes."
             )
         if len(self._effects) >= PATTERN_MAX_SAVED:
             raise ServiceValidationError(

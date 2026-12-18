@@ -30,12 +30,18 @@ import logging
 import shutil
 from pathlib import Path
 
-from homeassistant.config_entries import ConfigEntry, OperationNotAllowed
+from homeassistant.config_entries import (
+    SIGNAL_CONFIG_ENTRY_CHANGED,
+    ConfigEntry,
+    ConfigEntryChange,
+    OperationNotAllowed,
+)
 from homeassistant.core import CoreState, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.loader import async_get_custom_components
 
 from .api import mask_id
@@ -341,3 +347,24 @@ async def async_check_legacy_folder(hass: HomeAssistant) -> None:
         translation_key=ISSUE_LEGACY_FOLDER,
         translation_placeholders={"folder": str(folder)},
     )
+
+
+@callback
+def async_watch_legacy_entries(hass: HomeAssistant) -> None:
+    """Look at the 1.x folder again each time a 1.x entry is deleted.
+
+    Otherwise that is done when an entry of this integration is set up. An
+    old entry the takeover leaves where it is, one the user had disabled,
+    holds the repair up, and the user deletes it while Home Assistant runs.
+    The repair then comes up at once, not at the next restart.
+    """
+
+    async def _entry_changed(change: ConfigEntryChange, entry: ConfigEntry) -> None:
+        if (
+            change == ConfigEntryChange.REMOVED
+            and entry.domain == LEGACY_DOMAIN
+            and _is_ours(entry)
+        ):
+            await async_check_legacy_folder(hass)
+
+    async_dispatcher_connect(hass, SIGNAL_CONFIG_ENTRY_CHANGED, _entry_changed)

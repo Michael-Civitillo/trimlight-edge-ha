@@ -132,6 +132,10 @@ const STORE_LIGHT = "trimlight-pattern-designer.light";
 const LIVE_DELAY = 400;
 const LOAD_DELAY = 250;
 const MESSAGE_TIME = 10000;
+// How often the patterns are read again while the card shows something about
+// them that can change without the light's state changing. The integration
+// polls the controller every 30 seconds.
+const RECHECK_DELAY = 30000;
 
 const HEX = /^#[0-9A-Fa-f]{6}$/;
 
@@ -704,6 +708,7 @@ class TrimlightPatternDesigner extends HTMLElement {
     this._loading = false;
     this._loadAgain = false;
     this._loadTimer = 0;
+    this._recheckTimer = 0;
     // The pattern being worked on, what it was when loaded or last saved, and
     // the name of the saved pattern it was loaded from, if any.
     this._draft = blankDraft(255);
@@ -790,7 +795,7 @@ class TrimlightPatternDesigner extends HTMLElement {
   }
 
   disconnectedCallback() {
-    for (const timer of ["_loadTimer", "_liveTimer", "_messageTimer"]) {
+    for (const timer of ["_loadTimer", "_recheckTimer", "_liveTimer", "_messageTimer"]) {
       clearTimeout(this[timer]);
       this[timer] = 0;
     }
@@ -975,14 +980,19 @@ class TrimlightPatternDesigner extends HTMLElement {
       .sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  _pickLight() {
+  /**
+   * Put the card on a light: the one its configuration names, or else the
+   * one just chosen on the card, the one it is on, the one last chosen in
+   * this browser, or the first.
+   */
+  _pickLight(chosen = "") {
     const lights = this._lights;
     const wanted = this._config.entity || "";
+    const named = (entityId) =>
+      entityId ? lights.find((light) => light.entityId === entityId) : undefined;
     const light = wanted
-      ? lights.find(({ entityId }) => entityId === wanted)
-      : lights.find(({ entityId }) => entityId === this._entityId) ||
-        lights.find(({ entityId }) => entityId === readStore(STORE_LIGHT)) ||
-        lights[0];
+      ? named(wanted)
+      : named(chosen) || named(this._entityId) || named(readStore(STORE_LIGHT)) || lights[0];
     this._domain = light ? light.domain : "";
     const entityId = light ? light.entityId : "";
     if (entityId === this._entityId) return;
@@ -998,6 +1008,7 @@ class TrimlightPatternDesigner extends HTMLElement {
     this._stopLive();
     this._live = false;
     this._say(null);
+    this._recheckLater();
     if (first && !this._isDirty()) {
       this._draft = blankDraft(this._lightBrightness());
     }
@@ -1009,14 +1020,7 @@ class TrimlightPatternDesigner extends HTMLElement {
     const entityId = this._els.light.value;
     if (!this._lights.some((light) => light.entityId === entityId)) return;
     writeStore(STORE_LIGHT, entityId);
-    // _pickLight keeps to the light the card is on, so move it there first.
-    const light = this._lights.find((one) => one.entityId === entityId);
-    if (entityId !== this._entityId) {
-      this._entityId = "";
-      this._lights = [light, ...this._lights.filter((one) => one !== light)];
-      this._pickLight();
-      this._lights.sort((a, b) => a.name.localeCompare(b.name));
-    }
+    this._pickLight(entityId);
     this._render();
   }
 
@@ -1079,7 +1083,39 @@ class TrimlightPatternDesigner extends HTMLElement {
         this._load();
       }
       this._render();
+      this._recheckLater();
     }
+  }
+
+  /**
+   * Whether what the card shows from the list can change while the light's
+   * state stays as it is, so that only reading the list again shows the
+   * change: a list that could not be read, or that Home Assistant cannot rely
+   * on until a poll goes through, and an open pattern that a timer, the
+   * rotation or an overlay uses, until the Trimlight app lets go of it.
+   */
+  _needsRecheck() {
+    if (!this._entityId || !this._reachable()) return false;
+    if (this._loadError || (this._info && this._info.problem)) return true;
+    const source = this._sourcePattern();
+    return Boolean(source && source.inUse);
+  }
+
+  /**
+   * Read the list again in a while, if the card shows something from it that
+   * can change unseen (see _needsRecheck). Not while the page is hidden, and
+   * not while a save or a delete is under way, which reads it when done. A
+   * card that is off the page reads it when it is back (connectedCallback).
+   */
+  _recheckLater() {
+    clearTimeout(this._recheckTimer);
+    this._recheckTimer = 0;
+    if (!this.isConnected || !this._needsRecheck()) return;
+    this._recheckTimer = setTimeout(() => {
+      this._recheckTimer = 0;
+      if (document.visibilityState === "hidden" || this._busy) this._recheckLater();
+      else if (this.isConnected && this._needsRecheck()) this._load();
+    }, RECHECK_DELAY);
   }
 
   /** Bring the card in line with a list of saved patterns just read. */
@@ -1133,6 +1169,9 @@ class TrimlightPatternDesigner extends HTMLElement {
 
   /** After every change to the draft. */
   _edited() {
+    // A question asked about the pattern as it was is not one about it now:
+    // Replace would save over the pattern named when it was asked.
+    this._confirm = null;
     if (this._message && this._message.kind !== "error") this._say(null);
     this._render();
     this._liveSoon();
@@ -1238,6 +1277,7 @@ class TrimlightPatternDesigner extends HTMLElement {
     }
     this._render();
     this._liveSoon();
+    this._recheckLater();
   }
 
   /**

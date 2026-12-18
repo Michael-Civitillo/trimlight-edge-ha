@@ -5815,6 +5815,42 @@ async def test_effect_named_outside_the_rules_is_saved_over_under_its_own_name(
     )
 
 
+async def test_effect_named_outside_the_rules_that_goes_meanwhile_is_not_made_anew(
+    hass, mock_api, pauses, clock
+):
+    """Its name is let through only to save over the effect that has it.
+
+    Here that effect leaves the controller's list (deleted or renamed in the
+    Trimlight app) while a light that is off is brought on for the save. No
+    new effect is made under a name the rules do not allow: nothing is saved,
+    and the call says why.
+    """
+    device = MOCK_COORDINATOR_DATA[MOCK_DEVICE_ID]
+    effects = [
+        *device["effects"],
+        {**device["effects"][0], "id": 7, "name": "ST. PATRICK'S DAY"},
+    ]
+    coordinator = await _setup_integration(
+        hass, mock_api, coordinator_data=_off(effects=effects),
+        entry_id="test_entry_save_gone", unique_id="test_client_id_save_gone",
+    )
+    _note_commands(mock_api, pauses)
+    bring_on = mock_api.view_effect.side_effect
+
+    async def view_effect(device_id, effect_id):
+        await bring_on(device_id, effect_id)
+        # What the next poll brings: the list without it.
+        coordinator.data[MOCK_DEVICE_ID]["effects"] = effects[:-1]
+
+    mock_api.view_effect.side_effect = view_effect
+
+    with pytest.raises(HomeAssistantError, match="is no longer on the controller"):
+        await _save_pattern(hass, **{**_OWN_PATTERN, "name": "ST. PATRICK'S DAY"})
+
+    assert pauses[:2] == ["on", ("view", 1)]
+    mock_api.save_effect.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     ("given", "saved_as"),
     [
