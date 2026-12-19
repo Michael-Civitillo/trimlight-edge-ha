@@ -37,6 +37,9 @@ BACKUP_TIME_ZONES = {
 # Where a backup's time is given when Home Assistant's zone is not listed.
 FALLBACK_TIME_ZONE = "America/New_York"
 
+# Its standard time, for when there is no time zone database to read it from.
+_EASTERN_STANDARD = timezone(timedelta(hours=BACKUP_TIME_ZONES["EST"]), "EST")
+
 _LABEL = re.compile(r"(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2}) ([A-Z]{3,4})")
 
 
@@ -53,18 +56,18 @@ def _is_listed(moment: datetime) -> bool:
     )
 
 
-def _fallback_zone() -> tzinfo:
-    """Return US Eastern time, or its standard offset without a time zone database."""
-    return dt_util.get_time_zone(FALLBACK_TIME_ZONE) or timezone(
-        timedelta(hours=BACKUP_TIME_ZONES["EST"]), "EST"
-    )
+def backup_label(now: datetime, eastern: tzinfo | None) -> str:
+    """Return the label for a backup made at ``now``, as the API takes it.
 
-
-def backup_label(now: datetime) -> str:
-    """Return the label for a backup made at ``now``, as the API takes it."""
+    ``eastern`` is ``FALLBACK_TIME_ZONE``, for when Home Assistant's own zone
+    is not listed: getting it can read the time zone database, so the caller
+    gets it outside the event loop, with ``dt_util.async_get_time_zone``.
+    None, when there is no database, gives Eastern standard time all year,
+    which is still the same moment.
+    """
     moment = dt_util.as_local(now)
     if not _is_listed(moment):
-        moment = now.astimezone(_fallback_zone())
+        moment = now.astimezone(eastern or _EASTERN_STANDARD)
     return f"{moment:%Y-%m-%d %H:%M:%S} {moment.tzname()}"
 
 

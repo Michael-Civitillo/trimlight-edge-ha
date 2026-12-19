@@ -6,10 +6,14 @@ import pytest
 from homeassistant.util import dt as dt_util
 
 from custom_components.trimlight_edge.backup import (
+    FALLBACK_TIME_ZONE,
     backup_label,
     backup_time,
     same_backup_time,
 )
+
+# Got the way async_create_backup gets it, outside the event loop.
+_EASTERN = dt_util.get_time_zone(FALLBACK_TIME_ZONE)
 
 
 @pytest.fixture
@@ -50,9 +54,21 @@ def zone():
 )
 def test_backup_label(zone, name, moment, label):
     zone(name)
-    assert backup_label(moment) == label
+    assert backup_label(moment, _EASTERN) == label
     # Read back, it is the same moment.
     assert backup_time(label) == moment
+
+
+def test_backup_label_without_a_time_zone_database(zone):
+    """Eastern standard time all year: in July as well, the same moment."""
+    zone("Europe/London")
+    moment = datetime(2026, 7, 4, 2, 0, 0, tzinfo=UTC)
+    label = backup_label(moment, None)
+    assert label == "2026-07-03 21:00:00 EST"
+    assert backup_time(label) == moment
+    # A zone the API lists needs no database.
+    zone("America/Chicago")
+    assert backup_label(moment, None) == "2026-07-03 21:00:00 CDT"
 
 
 @pytest.mark.parametrize(

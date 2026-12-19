@@ -241,14 +241,20 @@ def share_code(entry: dict[str, Any]) -> str:
 
 
 def clean_text(value: str, limit: int) -> str:
-    """Return text on one line, without control or formatting characters, cut to ``limit``."""
+    """Return text on one line, without control or formatting characters, cut to ``limit``.
+
+    What it returns comes back unchanged from a second cleaning, which is how
+    read_entry checks a pattern's file. So a text that is cut ends in three
+    full stops: the ellipsis character would come back from NFKC as three
+    full stops, and longer than ``limit``.
+    """
     text = unicodedata.normalize("NFKC", value)
     text = "".join(" " if unicodedata.category(char)[0] == "C" else char for char in text)
     text = " ".join(text.split())
     if text == "_No response_":
         return ""
     if len(text) > limit:
-        text = text[: limit - 1].rstrip() + "\u2026"
+        text = text[: limit - 3].rstrip() + "..."
     return text
 
 
@@ -558,7 +564,7 @@ def entry_from_issue(
     if problems:
         raise Refused(problems)
     occasion = form.get(FIELD_OCCASION, "").strip()
-    return {
+    entry = {
         "id": new_id(name, entries),
         "name": name,
         "author": author,
@@ -567,6 +573,9 @@ def entry_from_issue(
         "issue": number,
         "pattern": pattern,
     }
+    # Read back from its file the way the gallery reads it, so that a pattern
+    # the check calls ready is one add_issue can add.
+    return read_entry(json.loads(entry_file(entry)), entry["id"])
 
 
 def _listed(entries: list[dict[str, Any]], number: int) -> dict[str, Any] | None:

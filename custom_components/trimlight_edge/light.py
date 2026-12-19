@@ -36,7 +36,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .api import TrimlightApiError, TrimlightAuthError, mask_id
-from .backup import backup_label, backup_time, same_backup_time
+from .backup import FALLBACK_TIME_ZONE, backup_label, backup_time, same_backup_time
 from .const import (
     ATTR_LIGHTNING,
     ATTR_NAME,
@@ -2387,7 +2387,9 @@ class TrimlightLight(
                     f"Could not read the backup of {self.entity_id} before"
                     f" making a new one: {err}"
                 ) from err
-            label = backup_label(dt_util.now())
+            # Read from disk the first time, so not in the event loop.
+            eastern = await dt_util.async_get_time_zone(FALLBACK_TIME_ZONE)
+            label = backup_label(dt_util.now(), eastern)
             self.coordinator.leave_alone(self._device_id, _QUIET_LIMIT)
             unanswered: TrimlightApiError | None = None
             unread: TrimlightApiError | None = None

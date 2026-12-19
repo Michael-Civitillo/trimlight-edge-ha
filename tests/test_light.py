@@ -17,6 +17,7 @@ from homeassistant.const import (
 from homeassistant.core import State
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_platform
+from homeassistant.util import dt as dt_util
 
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -7388,6 +7389,42 @@ async def test_create_backup_labels_it_and_sees_the_cloud_hold_it(
     backup = await _get_backup(hass)
     assert backup["backed_up"] is True
     assert backup["label"] == label
+
+
+async def test_create_backup_gets_eastern_time_outside_the_event_loop(
+    hass, mock_api, pauses, clock
+):
+    """Outside the US, the label is in Eastern time, got without blocking the loop.
+
+    Getting a time zone can read the time zone database from disk, which Home
+    Assistant asks integrations not to do in the event loop.
+    """
+    await hass.config.async_set_time_zone("Europe/London")
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_backup", unique_id="test_client_id_backup",
+    )
+    _cloud_keeps_backups(mock_api, pauses)
+    pauses.clear()
+    get_time_zone = dt_util.get_time_zone
+    in_the_loop = []
+
+    def watched(name):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass  # A worker thread, where reading from disk is fine.
+        else:
+            in_the_loop.append(name)
+        return get_time_zone(name)
+
+    with patch.object(dt_util, "get_time_zone", watched):
+        await _create_backup(hass)
+
+    assert in_the_loop == []
+    ((step, label), *_looks) = pauses
+    assert step == "backup"
+    assert label.endswith((" EST", " EDT"))
 
 
 async def test_create_backup_counts_a_backup_the_cloud_labels_its_own_way(

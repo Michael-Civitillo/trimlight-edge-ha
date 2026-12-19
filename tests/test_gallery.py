@@ -8,7 +8,9 @@ script that makes them.
 
 import importlib.util
 import json
+import random
 import re
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -256,7 +258,40 @@ def test_description_is_one_line_of_plain_text():
     assert entry["description"] == "Look **here** [x](https://e.vil) <b>"
     shown = gallery.markdown_text(entry["description"])
     assert shown == r"Look \*\*here\*\* \[x\](https\://e.vil) &lt;b&gt;"
-    assert len(gallery.clean_text("word " * 100, gallery.MAX_DESCRIPTION)) == 200
+    cut = gallery.clean_text("word " * 100, gallery.MAX_DESCRIPTION)
+    assert len(cut) == 200
+    assert cut.endswith("wo...")
+
+
+# Long descriptions that are cut where a space was, so the cut text is shorter
+# than the limit. The first is how the review found it.
+_CUT_ON_A_SPACE = [
+    "a" * 198 + " more words follow here",
+    "a" * 196 + " " + "more words " * 5,
+]
+_CUT_IDS = ["as-found", "several-words"]
+
+
+@pytest.mark.parametrize("description", _CUT_ON_A_SPACE, ids=_CUT_IDS)
+def test_cut_description_comes_back_unchanged_from_a_second_cleaning(description):
+    once = gallery.clean_text(description, gallery.MAX_DESCRIPTION)
+    assert len(once) <= gallery.MAX_DESCRIPTION
+    assert once.endswith("...")
+    assert gallery.clean_text(once, gallery.MAX_DESCRIPTION) == once
+
+
+def test_any_description_comes_back_unchanged_from_a_second_cleaning():
+    """read_entry cleans what a file holds again, and refuses it if it changes."""
+    pieces = [
+        "a", "word", "longerword", " ", "  ", "\t", "\n", ".", "\u2026",
+        "\u00a0", "\ufb01", "e\u0301", "\u200b", "\u202e", "\U0001f384", "_No response_",
+    ]
+    rng = random.Random(2026)
+    for _ in range(3000):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(0, 160)))
+        once = gallery.clean_text(text, gallery.MAX_DESCRIPTION)
+        assert len(once) <= gallery.MAX_DESCRIPTION, text
+        assert gallery.clean_text(once, gallery.MAX_DESCRIPTION) == once, text
 
 
 def test_new_pattern_gets_a_file_name_no_other_has():
@@ -342,6 +377,45 @@ def test_add_issue_refuses_a_pattern_that_cannot_go_in(folder, issue, tmp_path):
     assert not message.exists()
     assert gallery.check(folder) == []
     assert len(list(folder.glob("*.json"))) == 2
+
+
+@pytest.mark.parametrize("description", _CUT_ON_A_SPACE, ids=_CUT_IDS)
+def test_pattern_with_a_long_description_said_to_be_ready_is_added(
+    folder, issue, tmp_path, description
+):
+    comment, message = tmp_path / "comment.md", tmp_path / "message.txt"
+    issue(_issue_body(description=description))
+
+    gallery.check_issue(comment, folder)
+    assert "is ready for the gallery" in comment.read_text(encoding="utf-8")
+    assert gallery.add_issue(comment, message, folder) == gallery.ADDED
+    assert gallery.check(folder) == []
+    added = json.loads((folder / "candy-cane-2.json").read_text(encoding="utf-8"))
+    assert added["description"].endswith("...")
+
+
+def test_check_issue_reads_the_pattern_back_as_the_gallery_would(
+    folder, issue, tmp_path, monkeypatch
+):
+    """A pattern the gallery could not read back is refused by the check.
+
+    Not after the label is added, when all the workflow can say is that
+    something went wrong. Shown with the cut that used to end in an
+    ellipsis character, which a second cleaning changed.
+    """
+
+    def cut_with_an_ellipsis(value, limit):
+        text = " ".join(unicodedata.normalize("NFKC", value).split())
+        return text[: limit - 1].rstrip() + "\u2026" if len(text) > limit else text
+
+    monkeypatch.setattr(gallery, "clean_text", cut_with_an_ellipsis)
+    comment = tmp_path / "comment.md"
+    issue(_issue_body(description=_CUT_ON_A_SPACE[0]))
+
+    gallery.check_issue(comment, folder)
+    said = comment.read_text(encoding="utf-8")
+    assert "can't go into the gallery yet" in said
+    assert "'description'" in said
 
 
 def test_broken_gallery_file_is_found(folder):
