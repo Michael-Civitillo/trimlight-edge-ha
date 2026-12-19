@@ -1,0 +1,139 @@
+show_pattern:
+  target:
+    entity:
+      integration: trimlight_edge
+      domain: light
+  fields:
+    colors: &pattern_colors
+      example: '["#FF0000", "#FFFFFF"]'
+      selector:
+        object:
+    counts: &pattern_counts
+      example: "[4, 4]"
+      selector:
+        object:
+    mode: &pattern_mode
+      example: 1
+      selector:
+        select:
+          translation_key: pattern_mode
+          options:
+            - "0"
+            - "1"
+            - "2"
+            - "3"
+            - "4"
+            - "5"
+            - "6"
+            - "7"
+            - "8"
+            - "9"
+            - "10"
+            - "11"
+            - "12"
+            - "13"
+            - "14"
+            - "15"
+            - "16"
+    builtin: &pattern_builtin
+      example: 42
+      selector:
+        number:
+          min: 0
+          max: 179
+          mode: box
+    pixel_len: &pattern_pixel_len
+      example: 10
+      selector:
+        number:
+          min: 1
+          max: 90
+    reverse: &pattern_reverse
+      selector:
+        boolean:
+    speed: &pattern_speed
+      example: 100
+      selector:
+        number:
+          min: 0
+          max: 255
+    brightness: &pattern_brightness
+      example: 200
+      selector:
+        number:
+          min: 1
+          max: 255
+
+save_pattern:
+  target:
+    entity:
+      integration: trimlight_edge
+      domain: light
+  fields:
+    name:
+      required: true
+      example: "Game Day"
+      selector:
+        text:
+    colors: *pattern_colors
+    counts: *pattern_counts
+    mode: *pattern_mode
+    builtin: *pattern_builtin
+    pixel_len: *pattern_pixel_len
+    reverse: *pattern_reverse
+    speed: *pattern_speed
+    brightness: *pattern_brightness
+
+delete_pattern:
+  target:
+    entity:
+      integration: trimlight_edge
+      domain: light
+  fields:
+    name:
+      required: true
+      example: "Game Day"
+      selector:
+        text:
+
+get_patterns:
+  target:
+    entity:
+      integration: trimlight_edge
+      domain: light
+
+set_overlays:
+  target:
+    entity:
+      integration: trimlight_edge
+      domain: light
+  fields:
+    name:
+      required: true
+      example: "Christmas"
+      selector:
+        text:
+    snow:
+      selector:
+        boolean:
+    lightning:
+      selector:
+        boolean:
+
+create_backup:
+  target:
+    entity:
+      integration: trimlight_edge
+      domain: light
+
+restore_backup:
+  target:
+    entity:
+      integration: trimlight_edge
+      domain: light
+
+get_backup:
+  target:
+    entity:
+      integration: trimlight_edge
+      domain: light

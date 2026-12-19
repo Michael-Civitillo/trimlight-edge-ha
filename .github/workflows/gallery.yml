@@ -1,0 +1,150 @@
+name: Pattern gallery
+
+# Patterns shared through the "Share a pattern" issue form. Each one is
+# checked as it comes in, and a comment says whether it can go into the
+# gallery. A maintainer adds it by labelling the issue `add-to-gallery`, and
+# this then commits it to main, with the gallery's index, previews and page.
+#
+# What an issue says is only ever handed to scripts/gallery.py as data, in
+# environment variables: never written into a command.
+
+on:
+  issues:
+    types: [opened, edited, labeled]
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check a shared pattern
+    if: >-
+      github.event.action != 'labeled' &&
+      contains(github.event.issue.body, '### Pattern code')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: gallery-check-${{ github.event.issue.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+
+      - name: Check the pattern
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+          ISSUE_AUTHOR_ID: ${{ github.event.issue.user.id }}
+        run: python scripts/gallery.py check-issue --comment "$RUNNER_TEMP/comment.md"
+
+      - name: Label the issue, and comment on it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          # The labels the gallery goes by, made the first time they are needed.
+          gh api --method POST "repos/$REPO/labels" -f name=pattern -f color=C5DEF5 \
+            -f description="A pattern shared for the gallery" > /dev/null 2>&1 || true
+          gh api --method POST "repos/$REPO/labels" -f name=add-to-gallery -f color=0E8A16 \
+            -f description="Adds the shared pattern to the gallery" > /dev/null 2>&1 || true
+          gh api --method POST "repos/$REPO/issues/$NUMBER/labels" -f "labels[]=pattern" > /dev/null
+
+          # One comment, changed as the issue is: the one that starts with the marker.
+          id=$(gh api "repos/$REPO/issues/$NUMBER/comments?per_page=100" --jq \
+            '[.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- trimlight-gallery -->")))][0].id // empty')
+          if [ -n "$id" ]; then
+            gh api --method PATCH "repos/$REPO/issues/comments/$id" -F "body=@$RUNNER_TEMP/comment.md" > /dev/null
+          else
+            gh api --method POST "repos/$REPO/issues/$NUMBER/comments" -F "body=@$RUNNER_TEMP/comment.md" > /dev/null
+          fi
+
+  add:
+    name: Add a shared pattern to the gallery
+    if: >-
+      github.event.action == 'labeled' &&
+      github.event.label.name == 'add-to-gallery' &&
+      contains(github.event.issue.body, '### Pattern code')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+
+      - name: Add the pattern, and push it to main
+        id: add
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+          ISSUE_AUTHOR_ID: ${{ github.event.issue.user.id }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          result=failed
+          # Made again from main as it is now each time, in case another
+          # pattern went in first.
+          for attempt in 1 2 3 4 5; do
+            git fetch --quiet origin main
+            git reset --quiet --hard origin/main
+            code=0
+            python scripts/gallery.py add-issue --comment "$RUNNER_TEMP/comment.md" \
+              --message "$RUNNER_TEMP/message.txt" || code=$?
+            if [ "$code" = 1 ]; then result=refused; break; fi
+            if [ "$code" = 3 ]; then result=present; break; fi
+            if [ "$code" != 0 ]; then break; fi
+            git add patterns
+            git commit --quiet -F "$RUNNER_TEMP/message.txt"
+            if git push --quiet origin HEAD:main; then result=added; break; fi
+            sleep $((attempt * 5))
+          done
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+
+      - name: Comment on the issue, and close it once the pattern is in
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+          RESULT: ${{ steps.add.outputs.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          case "$RESULT" in
+            added|present|refused) ;;
+            *)
+              printf '%s\n%s\n' '<!-- trimlight-gallery -->' \
+                "Something went wrong adding this pattern to the gallery: see [the workflow run]($RUN_URL). Take the \`add-to-gallery\` label off, and put it back on to try again." \
+                > "$RUNNER_TEMP/comment.md"
+              ;;
+          esac
+
+          id=$(gh api "repos/$REPO/issues/$NUMBER/comments?per_page=100" --jq \
+            '[.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- trimlight-gallery -->")))][0].id // empty')
+          if [ -n "$id" ]; then
+            gh api --method PATCH "repos/$REPO/issues/comments/$id" -F "body=@$RUNNER_TEMP/comment.md" > /dev/null
+          else
+            gh api --method POST "repos/$REPO/issues/$NUMBER/comments" -F "body=@$RUNNER_TEMP/comment.md" > /dev/null
+          fi
+
+          if [ "$RESULT" = added ] || [ "$RESULT" = present ]; then
+            gh api --method PATCH "repos/$REPO/issues/$NUMBER" -f state=closed \
+              -f state_reason=completed > /dev/null
+          else
+            gh api --method DELETE "repos/$REPO/issues/$NUMBER/labels/add-to-gallery" > /dev/null || true
+          fi

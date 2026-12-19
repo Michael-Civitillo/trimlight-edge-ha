@@ -1,0 +1,207 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Trimlight Edge",
+        "description": "Enter your Trimlight API credentials. You can [apply for a Client ID and Client Secret]({apply_url}) on Trimlight's website.",
+        "data": {
+          "client_id": "Client ID",
+          "client_secret": "Client Secret"
+        }
+      },
+      "move": {
+        "title": "Move your Trimlight setup",
+        "description": "Home Assistant still has this integration's setup from before version 2.0: {accounts}.\n\nSubmit to move it here. Your lights keep their names, entity IDs, areas and history, and you won't be asked for the Client ID or Client Secret again."
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate Trimlight Edge",
+        "description": "Trimlight rejected the stored credentials for Client ID {client_id}. Enter the current Client Secret.",
+        "data": {
+          "client_secret": "Client Secret"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Unable to connect. Verify your Client ID and Client Secret.",
+      "invalid_auth": "Trimlight rejected these credentials. Verify your Client ID and Client Secret.",
+      "unknown": "An unexpected error occurred."
+    },
+    "abort": {
+      "already_configured": "This Trimlight account is already configured.",
+      "reauth_successful": "Re-authentication was successful.",
+      "reauth_failed": "The configuration entry to re-authenticate no longer exists."
+    }
+  },
+  "issues": {
+    "unparseable_device_data": {
+      "title": "Trimlight cannot read the data stored on {device_name}",
+      "description": "The Trimlight cloud reports that it cannot parse the data stored on **{device_name}** (API error 12006), so Home Assistant cannot load its effect list, brightness, or timer schedule. Turning the light on and off still works.\n\nThis comes from what is saved on the controller, not from Home Assistant. Users have fixed it by opening the Trimlight app and checking the device's saved effects for duplicates (two effects with the same name) or names with unusual characters or trailing spaces, then renaming or deleting those effects and re-syncing the device. Deleting the **{color_effect}** effect is safe: Home Assistant recreates it the next time you pick a color.\n\nThis issue clears itself once the device's data loads again."
+    },
+    "legacy_folder": {
+      "title": "Files from Trimlight Edge 1.x can be removed",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Remove the files of Trimlight Edge 1.x",
+            "description": "Trimlight Edge 2.0 lives in a new folder, and your setup has moved to it. The folder of the old version is still there:\n\n`{folder}`\n\nNothing uses it any more, and while it exists Home Assistant's own Trimlight integration (for the Edge Pro) can't be used.\n\nSubmit to delete that folder. Home Assistant lets go of the old version the next time it restarts."
+          }
+        },
+        "error": {
+          "cannot_delete": "The folder could not be deleted. Delete it by hand, then restart Home Assistant."
+        },
+        "abort": {
+          "still_in_use": "An account is set up with version 1.x again, so its files are still in use and were not removed. To move that account over, go to Settings > Devices & services > Add integration and pick Trimlight Edge. This repair comes back once nothing uses the old files."
+        }
+      }
+    }
+  },
+  "services": {
+    "show_pattern": {
+      "name": "Show pattern",
+      "description": "Plays a pattern on the lights without saving it on the controller. Give either colors, for a pattern of your own, or one of the built-in animations.",
+      "fields": {
+        "colors": {
+          "name": "Colors",
+          "description": "Up to 30 colors, each as a hex string like \"#FF0000\" or as a list of red, green and blue. The run of colors repeats along the strip. Put \"skip\" in a color's place for bulbs that stay off whatever the pattern does."
+        },
+        "counts": {
+          "name": "Bulbs per color",
+          "description": "How many bulbs each color gets, from 1 to 60: one number for each color, in the same order. Left out, every color gets one bulb."
+        },
+        "mode": {
+          "name": "Mode",
+          "description": "How a pattern of your own moves. In YAML, give its number, from 0 to 16. Left out, the pattern stands still."
+        },
+        "builtin": {
+          "name": "Built-in animation",
+          "description": "The number of one of the controller's built-in animations, from 0 to 179, in place of colors. The integration's README lists them."
+        },
+        "pixel_len": {
+          "name": "Pixel length",
+          "description": "For a built-in animation: its pixel length, from 1 to 90. Left out, it is 10."
+        },
+        "reverse": {
+          "name": "Reverse",
+          "description": "For a built-in animation: run it in the other direction."
+        },
+        "speed": {
+          "name": "Speed",
+          "description": "How fast the pattern moves, from 0 to 255. Left out, it is 127."
+        },
+        "brightness": {
+          "name": "Brightness",
+          "description": "The brightness of the pattern, from 1 to 255. Left out, the light keeps the brightness it has."
+        }
+      }
+    },
+    "save_pattern": {
+      "name": "Save pattern",
+      "description": "Saves a pattern on the controller as one of its effects, and shows it. It then appears in the light's effect list. An effect that already has the name is replaced. Give either colors, for a pattern of your own, or one of the built-in animations.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "The name to save the pattern under. Give the name of an effect the controller already has to save over that effect. A new name can have up to 16 letters, digits, spaces and apostrophes. Upper and lower case count as the same name."
+        },
+        "colors": {
+          "name": "Colors",
+          "description": "Up to 30 colors, each as a hex string like \"#FF0000\" or as a list of red, green and blue. The run of colors repeats along the strip. Put \"skip\" in a color's place for bulbs that stay off whatever the pattern does."
+        },
+        "counts": {
+          "name": "Bulbs per color",
+          "description": "How many bulbs each color gets, from 1 to 60: one number for each color, in the same order. Left out, every color gets one bulb."
+        },
+        "mode": {
+          "name": "Mode",
+          "description": "How a pattern of your own moves. In YAML, give its number, from 0 to 16. Left out, the pattern stands still."
+        },
+        "builtin": {
+          "name": "Built-in animation",
+          "description": "The number of one of the controller's built-in animations, from 0 to 179, in place of colors. The integration's README lists them."
+        },
+        "pixel_len": {
+          "name": "Pixel length",
+          "description": "For a built-in animation: its pixel length, from 1 to 90. Left out, it is 10."
+        },
+        "reverse": {
+          "name": "Reverse",
+          "description": "For a built-in animation: run it in the other direction."
+        },
+        "speed": {
+          "name": "Speed",
+          "description": "How fast the pattern moves, from 0 to 255. Left out, it is 127."
+        },
+        "brightness": {
+          "name": "Brightness",
+          "description": "The brightness of the pattern, from 1 to 255. Left out, the light keeps the brightness it has."
+        }
+      }
+    },
+    "delete_pattern": {
+      "name": "Delete pattern",
+      "description": "Deletes one of the effects saved on the controller. The light has to be on, and the effect must not be the one it is showing, nor one that a timer or the rotation of patterns on the controller uses, nor one with snow or lightning played over it. Home Assistant waits to see the effect gone from the controller, which takes ten to twenty seconds.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "The name of the saved effect, as the light's effect list shows it."
+        }
+      }
+    },
+    "get_patterns": {
+      "name": "Get patterns",
+      "description": "Returns the effects saved on the controller, each described by the fields that Save pattern takes, with whether the controller's timers use it and whether snow or lightning plays over it."
+    },
+    "set_overlays": {
+      "name": "Set snow and lightning",
+      "description": "Turns the controller's snow or lightning effect on or off over one of the effects saved on the controller. It plays over that effect whenever the controller shows it. The light has to be on. Home Assistant waits to see the change on the controller, which takes ten to twenty seconds.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "The name of the saved effect, as the light's effect list shows it."
+        },
+        "snow": {
+          "name": "Snow",
+          "description": "Whether the controller plays snow over the effect. Left out, it stays as it is."
+        },
+        "lightning": {
+          "name": "Lightning",
+          "description": "Whether the controller plays lightning over the effect. Left out, it stays as it is."
+        }
+      }
+    },
+    "create_backup": {
+      "name": "Back up controller",
+      "description": "Has Trimlight's cloud back up the controller's data. The cloud keeps one backup of each controller, so this replaces the one it had. The light has to be on."
+    },
+    "restore_backup": {
+      "name": "Restore controller",
+      "description": "Puts the controller back the way Trimlight's cloud has it backed up. Effects saved since the backup was made are lost. The light has to be on, and this takes ten to twenty seconds."
+    },
+    "get_backup": {
+      "name": "Get backup",
+      "description": "Returns whether Trimlight's cloud holds a backup of the controller, and when it was made."
+    }
+  },
+  "selector": {
+    "pattern_mode": {
+      "options": {
+        "0": "Static (0)",
+        "1": "Chase forward (1)",
+        "2": "Chase backward (2)",
+        "3": "Chase middle to out (3)",
+        "4": "Chase out to middle (4)",
+        "5": "Stars (5)",
+        "6": "Breath (6)",
+        "7": "Comet forward (7)",
+        "8": "Comet backward (8)",
+        "9": "Comet middle to out (9)",
+        "10": "Comet out to middle (10)",
+        "11": "Wave forward (11)",
+        "12": "Wave backward (12)",
+        "13": "Wave middle to out (13)",
+        "14": "Wave out to middle (14)",
+        "15": "Strobe (15)",
+        "16": "Solid fade (16)"
+      }
+    }
+  }
+}

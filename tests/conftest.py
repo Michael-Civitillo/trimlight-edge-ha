@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from custom_components.trimlight.api import TrimlightApi
-from custom_components.trimlight.const import CONF_CLIENT_ID, CONF_CLIENT_SECRET
+from custom_components.trimlight_edge.api import TrimlightApi
+from custom_components.trimlight_edge.const import CONF_CLIENT_ID, CONF_CLIENT_SECRET
 
 MOCK_DEVICE_ID = "device_abc123"
 MOCK_DEVICE_NAME = "Front House"
@@ -88,6 +88,8 @@ MOCK_DEVICE_DETAIL = {
     "combinedEffect": {"effectIds": [], "interval": 5},
     "daily": [],
     "calendar": [],
+    # Snow and lightning played over saved effects (API docs section 4.10).
+    "overlayEffects": [],
 }
 
 MOCK_COORDINATOR_DATA = {
@@ -106,6 +108,11 @@ def mock_api():
     api.view_effect = AsyncMock(return_value=None)
     api.preview_effect = AsyncMock(return_value=None)
     api.save_effect = AsyncMock(return_value={"id": 99})
+    api.delete_effect = AsyncMock(return_value=None)
+    api.set_overlays = AsyncMock(return_value=None)
+    api.create_backup = AsyncMock(return_value=None)
+    api.get_backup = AsyncMock(return_value=None)
+    api.restore_backup = AsyncMock(return_value=None)
     return api
 
 
@@ -134,7 +141,7 @@ def pauses():
         waited.append(("poll", seconds))
 
     with (
-        patch("custom_components.trimlight.light._pause", light_pause),
-        patch("custom_components.trimlight.coordinator._pause", poll_pause),
+        patch("custom_components.trimlight_edge.light._pause", light_pause),
+        patch("custom_components.trimlight_edge.coordinator._pause", poll_pause),
     ):
         yield waited

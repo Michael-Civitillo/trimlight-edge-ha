@@ -5,6 +5,77 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - Unreleased
+
+🎉 **You can now design your own light patterns right in Home Assistant, no Trimlight app needed, and share them with other Trimlight owners.** That's the big news in 2.0. The other news is housekeeping: the integration has a new name under the hood, and that takes a minute of your time when you update.
+
+### 🎨 Meet the Pattern Designer
+
+Want a new look for the house? You don't have to reach for the Trimlight app anymore. There's a new **Trimlight Pattern Designer** card for your dashboard, and it does what the app's pattern screen does:
+
+- 🖌️ **Pick your colors:** the swatches you know from the Trimlight app, or any color you like
+- 💡 **Decide how many bulbs each color gets,** and leave some bulbs off if you want gaps
+- 💫 **Choose how it moves:** chase, comet, wave, stars, strobe and more, at the speed and brightness you want. Or pick one of the controller's 180 built-in animations
+- 👀 **Try it on your lights** before you save anything
+- 💾 **Save it,** and it's one of your light's effects from then on: in the effect list, in your automations, and in the Trimlight app too
+- 🧹 **Change or delete what's already there,** including the patterns you made in the Trimlight app
+
+<img src="https://raw.githubusercontent.com/Michael-Civitillo/trimlight-edge-ha/v2.0.0/images/pattern-designer.png" alt="The Trimlight Pattern Designer card in light and dark themes" width="640">
+
+There's nothing extra to install. Once you've updated and restarted, open a dashboard, choose **Edit dashboard**, then **Add card**, and search for **Trimlight**. If the card isn't there yet, reload the browser tab or reopen the Home Assistant app.
+
+### ❄️ Let it snow
+
+Tick **Snow** or **Lightning**, save, and the controller plays its snow or lightning effect on top of your pattern, every time it shows it. It works on any saved pattern, the ones you made in the Trimlight app too.
+
+### 🤝 Share your patterns
+
+Made something you're proud of? Tap **Share** and you get a pattern code you can send to anyone with the card. They paste it into **Open a pattern code**, and your pattern is on their card, ready to try.
+
+Want everyone to see it? **Add it to the gallery** opens a GitHub form with your pattern already filled in. Once it's in, it shows up under **Browse the gallery** in every Pattern Designer card. The gallery starts with a dozen patterns to get you going: Christmas, Halloween, the Fourth of July and more.
+
+<img src="https://raw.githubusercontent.com/Michael-Civitillo/trimlight-edge-ha/v2.0.0/images/gallery-and-sharing.png" alt="The gallery of shared patterns in the card, and a pattern with snow ready to share" width="640">
+
+### 💾 Back it up
+
+The card's new **Backup** section has Trimlight's cloud back up your controller, and puts it back the way it was if you need to. Handy before a big clean-out of old patterns.
+
+### 🤖 For automations
+
+Saving, deleting and listing patterns, snow and lightning, and backups all work as actions too. A pattern sent from an automation can now have bulbs that stay off. The README shows [how to use the card](https://github.com/Michael-Civitillo/trimlight-edge-ha#-pattern-designer) and the new actions for [patterns](https://github.com/Michael-Civitillo/trimlight-edge-ha#-save-and-delete-patterns-from-automations) and for [snow, lightning and backups](https://github.com/Michael-Civitillo/trimlight-edge-ha#-snow-lightning-and-backups-from-automations).
+
+One heads-up: saving a pattern uses the same commands the color picker has used all along. Deleting a pattern, bulbs that stay off, snow and lightning, and backups are new, and so far they've been tested against a simulated controller, not on real lights. If any of them acts up on yours, please [open an issue](https://github.com/Michael-Civitillo/trimlight-edge-ha/issues).
+
+### 🏷️ Why the new name?
+
+Short version: two integrations ended up with the same name.
+
+Home Assistant 2026.12 added a **Trimlight** integration of its own. It isn't this one. It's for the Edge Pro and talks to the controller over your home network, while this one is for the Edge and goes through Trimlight's cloud. But it goes by the same internal name this integration has always had: `trimlight` (Home Assistant calls that the *domain*).
+
+Home Assistant can't run two integrations under one name. So it started labelling this one a "Custom integration that replaces a Core component", and the built-in one couldn't be used at all while this one was installed. The fix was to give this integration a name of its own, and from 2.0 on that name is `trimlight_edge`. Now the two can live side by side.
+
+On the surface nothing changes. It's still **Trimlight Edge**, your lights keep their names, entity IDs, areas and history, and you won't be asked for your Client ID or Client Secret again.
+
+### 🚚 Updating from 1.x
+
+Renames are a hassle, so the update does nearly all of the moving for you:
+
+1. **Update in HACS and restart Home Assistant.**
+   - **On 1.6.0?** Nothing more to do here. Your setup moves over by itself shortly after Home Assistant has started.
+   - **On 1.5.0 or older?** One more step: go to **Settings → Devices & Services → Add Integration**, pick **Trimlight Edge**, and submit when it offers to move your setup. If it asks for a Client ID, you picked the old version: close it and pick the other Trimlight Edge in the list.
+2. **Let Home Assistant clean up.** HACS leaves the old version's files behind. **Settings → Repairs** shows *Files from Trimlight Edge 1.x can be removed*: submit it, and restart Home Assistant when it suits you. After that restart, the old name is free for Home Assistant's own Trimlight integration.
+3. **Rename one action, if you use it.** `trimlight.show_pattern` is now `trimlight_edge.show_pattern`, and the old name no longer works, so change it in your automations and scripts. If you set up debug logging for this integration in `configuration.yaml`, that's `custom_components.trimlight_edge` now.
+
+The README has [the full upgrade guide](https://github.com/Michael-Civitillo/trimlight-edge-ha#-upgrading-from-1x-to-20).
+
+### 🛟 If something goes wrong
+
+- **HACS can't download the update,** and the message mentions `custom_components/trimlight/manifest.json`: restart Home Assistant and update again.
+- **The clean-up doesn't show up under Repairs:** something is still set up with the old version. Coming from 1.5.0 or older, check that you did the extra part of step 1. Otherwise it's most likely an entry you once disabled: enable it or delete it.
+- **Anything else:** please [open an issue](https://github.com/Michael-Civitillo/trimlight-edge-ha/issues).
+
+Have fun with it! ✨
+
 ## [1.6.0] - 2026-12-14
 
 Home Assistant 2026.12 added a built-in Trimlight integration, for the Edge Pro controller over the local network. It has the same domain as this integration, `trimlight`, so Home Assistant now labels this one "Custom integration that replaces a Core component", and the built-in one cannot be used while this one is installed. The label goes away when this integration changes its domain, which it will in 2.0.0, to `trimlight_edge`. This release prepares for that move. It changes nothing else, and does nothing until 2.0.0 is installed.

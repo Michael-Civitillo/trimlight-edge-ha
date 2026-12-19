@@ -3817,8 +3817,9 @@ def ha_credentials(ha_dir):
     """The Client ID and Secret the Trimlight integration is set up with."""
     for entry in _ha_storage(ha_dir, "core.config_entries").get("entries") or []:
         data = entry.get("data") or {}
-        if entry.get("domain") == "trimlight" and data.get("client_id") \
-                and data.get("client_secret"):
+        # "trimlight" is the domain the integration had before 2.0.0.
+        if entry.get("domain") in ("trimlight_edge", "trimlight") \
+                and data.get("client_id") and data.get("client_secret"):
             return str(data["client_id"]), str(data["client_secret"])
     return None
 

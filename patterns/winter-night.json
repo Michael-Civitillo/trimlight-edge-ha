@@ -1,0 +1,21 @@
+{
+  "name": "WINTER NIGHT",
+  "author": "Michael-Civitillo",
+  "occasion": "Winter",
+  "description": "Deep blue with a little ice, and snow on top.",
+  "pattern": {
+    "colors": [
+      "#0000FF",
+      "#00FFFF",
+      "#FFFFFF"
+    ],
+    "counts": [
+      4,
+      1,
+      1
+    ],
+    "mode": 0,
+    "speed": 127,
+    "snow": true
+  }
+}
