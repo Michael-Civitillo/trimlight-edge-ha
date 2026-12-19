@@ -39,9 +39,13 @@ from custom_components.trimlight_edge.const import (
     PATTERN_MAX_PIXEL_LEN,
     PATTERN_NAME_MAX_LENGTH,
     PATTERN_SKIP,
+    SERVICE_CREATE_BACKUP,
     SERVICE_DELETE_PATTERN,
+    SERVICE_GET_BACKUP,
     SERVICE_GET_PATTERNS,
+    SERVICE_RESTORE_BACKUP,
     SERVICE_SAVE_PATTERN,
+    SERVICE_SET_OVERLAYS,
     SERVICE_SHOW_PATTERN,
 )
 
@@ -220,8 +224,17 @@ def test_card_calls_the_actions_by_their_names():
             SERVICE_SAVE_PATTERN,
             SERVICE_DELETE_PATTERN,
             SERVICE_GET_PATTERNS,
+            SERVICE_SET_OVERLAYS,
+            SERVICE_GET_BACKUP,
+            SERVICE_CREATE_BACKUP,
+            SERVICE_RESTORE_BACKUP,
         ]
     )
+    # The two that answer with data are asked for their answer.
+    assert sorted(_list("ANSWERING")) == sorted([SERVICE_GET_PATTERNS, SERVICE_GET_BACKUP])
+    services = (CARD_FILE.parent.parent / "services.yaml").read_text(encoding="utf-8")
+    for action in _list("ACTIONS"):
+        assert re.search(rf"^{action}:$", services, re.MULTILINE), action
     # The domain is found, never written down: under another one the card
     # would otherwise call actions that are not there.
     assert not re.search(rf"""["'`]{DOMAIN}["'`]""", _CARD)
@@ -278,9 +291,39 @@ def test_card_reads_what_get_patterns_answers_with():
     answer = light[light.index("async def async_get_patterns") :]
     answer = answer[: answer.index("async def _async_turn_on")]
     for key in (
-        "patterns", "count", "max_patterns", "reserved_names", "problem", "on_timer",
+        "patterns", "count", "max_patterns", "reserved_names", "problem",
+        "overlays_problem", "on_timer",
     ):
         assert f'"{key}"' in answer, key
         assert f"raw.{key}" in _CARD, key
     for key in ("in_use", "colors", "counts", "mode", "builtin", "pixel_len", "reverse"):
         assert f"raw.{key}" in _CARD, key
+    # Snow and lightning, by the names the set_overlays action takes.
+    assert "ATTR_SNOW" in answer
+    assert "ATTR_LIGHTNING" in answer
+    assert "raw.snow" in _CARD
+    assert "raw.lightning" in _CARD
+
+
+def test_card_reads_what_get_backup_answers_with():
+    light = (CARD_FILE.parent.parent / "light.py").read_text(encoding="utf-8")
+    answer = light[light.index("async def async_get_backup") :]
+    answer = answer[: answer.index("async def _async_turn_on")]
+    for key in ("backed_up", "time", "label"):
+        assert f'"{key}"' in answer, key
+        assert f"raw.{key}" in _CARD, key
+
+
+def test_card_shares_patterns_through_this_repository():
+    """The gallery it reads and the form it fills in are this repository's."""
+    manifest = json.loads((CARD_FILE.parent.parent / "manifest.json").read_text())
+    repository = re.search(r'^const REPOSITORY = "(.*)";$', _CARD, re.MULTILINE).group(1)
+    assert manifest["documentation"].lower().startswith(
+        f"https://github.com/{repository}".lower()
+    )
+    template = re.search(r'^const SHARE_TEMPLATE = "(.*)";$', _CARD, re.MULTILINE).group(1)
+    form = (_REPO / ".github" / "ISSUE_TEMPLATE" / template).read_text(encoding="utf-8")
+    # The field the card fills in, by the id GitHub fills it in by.
+    assert re.search(r"^\s+id: code$", form, re.MULTILINE)
+    assert (_REPO / "patterns" / "index.json").is_file()
+    assert "/main/patterns/index.json`" in _CARD

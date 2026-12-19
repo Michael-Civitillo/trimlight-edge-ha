@@ -542,6 +542,110 @@ class TestDeleteEffect:
         assert raised.value.code == 12005
 
 
+class TestSetOverlays:
+    """Tests for the set_overlays method."""
+
+    @pytest.mark.asyncio
+    async def test_posts_the_whole_list(self, api):
+        """The list goes out as API docs section 26 has it."""
+        api._session.request = AsyncMock(
+            return_value=_mock_response({"code": 0, "desc": "success"})
+        )
+        overlays = [
+            {"overlayType": 1, "targetEffect": 2},
+            {"overlayType": 0, "targetEffect": 5},
+        ]
+
+        assert await api.set_overlays("device_123", overlays) is None
+
+        method, url = api._session.request.call_args.args
+        assert method == "POST"
+        assert url.endswith("/v1/oauth/resources/device/effect/overlay")
+        assert api._session.request.call_args.kwargs["json"] == {
+            "deviceId": "device_123",
+            "payload": {"overlayEffects": overlays},
+        }
+
+    @pytest.mark.asyncio
+    async def test_is_sent_again_when_it_gets_no_answer(self, api):
+        """The same list twice leaves the controller as once does."""
+        api._session.request = AsyncMock(side_effect=TimeoutError())
+
+        with pytest.raises(TrimlightApiError):
+            await api.set_overlays("device_123", [])
+        assert api._session.request.call_count == 3
+
+
+class TestBackup:
+    """Tests for the backup methods (API docs sections 28 to 30)."""
+
+    @pytest.mark.asyncio
+    async def test_create_backup_posts_its_label(self, api):
+        api._session.request = AsyncMock(
+            return_value=_mock_response({"code": 0, "desc": "success"})
+        )
+
+        assert await api.create_backup("device_123", "2026-12-19 10:00:00 EST") is None
+
+        method, url = api._session.request.call_args.args
+        assert method == "POST"
+        assert url.endswith("/v1/oauth/resources/device/data/backup")
+        assert api._session.request.call_args.kwargs["json"] == {
+            "deviceId": "device_123",
+            "payload": {"backupTime": "2026-12-19 10:00:00 EST"},
+        }
+
+    @pytest.mark.asyncio
+    async def test_get_backup_returns_what_the_cloud_holds(self, api):
+        held = {"backupKey": "abc", "backupTime": "2026-12-19 10:00:00 EST"}
+        api._session.request = AsyncMock(
+            return_value=_mock_response({"code": 0, "desc": "success", "payload": held})
+        )
+
+        assert await api.get_backup("device_123") == held
+
+        method, url = api._session.request.call_args.args
+        assert method == "POST"
+        assert url.endswith("/v1/oauth/resources/device/data/backup/get")
+        assert api._session.request.call_args.kwargs["json"] == {
+            "deviceId": "device_123"
+        }
+
+    @pytest.mark.asyncio
+    async def test_get_backup_with_nothing_held_returns_none(self, api):
+        api._session.request = AsyncMock(
+            return_value=_mock_response({"code": 0, "desc": "success", "payload": None})
+        )
+
+        assert await api.get_backup("device_123") is None
+
+    @pytest.mark.asyncio
+    async def test_restore_backup_posts_the_key(self, api):
+        api._session.request = AsyncMock(
+            return_value=_mock_response({"code": 0, "desc": "success"})
+        )
+
+        assert await api.restore_backup("device_123", "abc") is None
+
+        method, url = api._session.request.call_args.args
+        assert method == "POST"
+        assert url.endswith("/v1/oauth/resources/device/data/backup/restore")
+        assert api._session.request.call_args.kwargs["json"] == {
+            "deviceId": "device_123",
+            "payload": {"backupKey": "abc"},
+        }
+
+    @pytest.mark.asyncio
+    async def test_restore_is_not_sent_again_when_it_gets_no_answer(self, api):
+        """A restore replaces what the controller holds, so it is never repeated blind."""
+        api._session.request = AsyncMock(side_effect=TimeoutError())
+
+        with pytest.raises(TrimlightApiError) as raised:
+            await api.restore_backup("device_123", "abc")
+        assert raised.value.code is None
+        assert api._session.request.call_count == 1
+
+
 class TestPreviewEffect:
     """Tests for the preview_effect method."""
 

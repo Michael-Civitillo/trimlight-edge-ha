@@ -1,0 +1,19 @@
+{
+  "name": "HALLOWEEN",
+  "author": "Michael-Civitillo",
+  "occasion": "Halloween",
+  "description": "Orange and purple chasing each other, with lightning.",
+  "pattern": {
+    "colors": [
+      "#FF2800",
+      "#7800FF"
+    ],
+    "counts": [
+      4,
+      4
+    ],
+    "mode": 1,
+    "speed": 70,
+    "lightning": true
+  }
+}

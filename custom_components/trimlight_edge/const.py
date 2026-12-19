@@ -95,7 +95,15 @@ SERVICE_SHOW_PATTERN = "show_pattern"
 SERVICE_SAVE_PATTERN = "save_pattern"
 SERVICE_DELETE_PATTERN = "delete_pattern"
 SERVICE_GET_PATTERNS = "get_patterns"
+# Snow and lightning played over a saved effect, and the backup of a
+# controller that Trimlight's cloud keeps.
+SERVICE_SET_OVERLAYS = "set_overlays"
+SERVICE_CREATE_BACKUP = "create_backup"
+SERVICE_RESTORE_BACKUP = "restore_backup"
+SERVICE_GET_BACKUP = "get_backup"
 ATTR_NAME = "name"
+ATTR_SNOW = "snow"
+ATTR_LIGHTNING = "lightning"
 ATTR_COLORS = "colors"
 ATTR_COUNTS = "counts"
 ATTR_MODE = "mode"
@@ -129,6 +137,11 @@ PATTERN_SKIP = "skip"
 # How many effects a controller keeps (API docs section 12: "Up to 60 effects
 # can be saved").
 PATTERN_MAX_SAVED = 60
+
+# What a controller can play over a saved effect, by the ``overlayType`` the
+# API gives it (API docs section 4.10, "Overlay effect fields details").
+OVERLAY_LIGHTNING = 0
+OVERLAY_SNOW = 1
 # The longest name Home Assistant saves a pattern under. Nothing documents
 # what a controller takes. A name it cut short would come back in its list as
 # a different one, and saving the pattern again would then leave two effects

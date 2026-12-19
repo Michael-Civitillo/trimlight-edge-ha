@@ -1,0 +1,259 @@
+{
+  "version": 1,
+  "patterns": [
+    {
+      "id": "candy-cane",
+      "name": "CANDY CANE",
+      "author": "Michael-Civitillo",
+      "occasion": "Christmas",
+      "description": "Red and white stripes that chase along the roofline.",
+      "pattern": {
+        "colors": [
+          "#FF0000",
+          "#FFFFFF"
+        ],
+        "counts": [
+          4,
+          4
+        ],
+        "mode": 1,
+        "speed": 90
+      }
+    },
+    {
+      "id": "christmas",
+      "name": "CHRISTMAS",
+      "author": "Michael-Civitillo",
+      "occasion": "Christmas",
+      "description": "Classic red, green and warm white, standing still.",
+      "pattern": {
+        "colors": [
+          "#FF0000",
+          "#00FF00",
+          "#DC6414"
+        ],
+        "counts": [
+          3,
+          3,
+          2
+        ],
+        "mode": 0,
+        "speed": 127
+      }
+    },
+    {
+      "id": "winter-night",
+      "name": "WINTER NIGHT",
+      "author": "Michael-Civitillo",
+      "occasion": "Winter",
+      "description": "Deep blue with a little ice, and snow on top.",
+      "pattern": {
+        "colors": [
+          "#0000FF",
+          "#00FFFF",
+          "#FFFFFF"
+        ],
+        "counts": [
+          4,
+          1,
+          1
+        ],
+        "mode": 0,
+        "speed": 127,
+        "snow": true
+      }
+    },
+    {
+      "id": "new-years-eve",
+      "name": "NEW YEAR'S EVE",
+      "author": "Michael-Civitillo",
+      "occasion": "New Year",
+      "description": "White and gold that twinkle like stars.",
+      "pattern": {
+        "colors": [
+          "#FFFFFF",
+          "#DC6414"
+        ],
+        "counts": [
+          2,
+          2
+        ],
+        "mode": 5,
+        "speed": 160
+      }
+    },
+    {
+      "id": "valentines",
+      "name": "VALENTINE'S",
+      "author": "Michael-Civitillo",
+      "occasion": "Valentine's Day",
+      "description": "Pink and red, with a touch of white.",
+      "pattern": {
+        "colors": [
+          "#FF0078",
+          "#FF0000",
+          "#FFFFFF"
+        ],
+        "counts": [
+          3,
+          3,
+          1
+        ],
+        "mode": 0,
+        "speed": 127
+      }
+    },
+    {
+      "id": "st-patricks",
+      "name": "ST PATRICK'S",
+      "author": "Michael-Civitillo",
+      "occasion": "St. Patrick's Day",
+      "description": "Green, white and orange, chasing along.",
+      "pattern": {
+        "colors": [
+          "#00FF00",
+          "#FFFFFF",
+          "#FF2800"
+        ],
+        "counts": [
+          4,
+          2,
+          4
+        ],
+        "mode": 1,
+        "speed": 80
+      }
+    },
+    {
+      "id": "easter",
+      "name": "EASTER",
+      "author": "Michael-Civitillo",
+      "occasion": "Easter",
+      "description": "Soft spring colors: pink, yellow, aqua and violet.",
+      "pattern": {
+        "colors": [
+          "#FF0078",
+          "#FFFF00",
+          "#00FFFF",
+          "#7800FF"
+        ],
+        "counts": [
+          2,
+          2,
+          2,
+          2
+        ],
+        "mode": 0,
+        "speed": 127
+      }
+    },
+    {
+      "id": "pride",
+      "name": "PRIDE",
+      "author": "Michael-Civitillo",
+      "occasion": "Pride",
+      "description": "The six colors of the rainbow flag, chasing along.",
+      "pattern": {
+        "colors": [
+          "#FF0000",
+          "#FF2800",
+          "#FFFF00",
+          "#00FF00",
+          "#0000FF",
+          "#7800FF"
+        ],
+        "counts": [
+          3,
+          3,
+          3,
+          3,
+          3,
+          3
+        ],
+        "mode": 1,
+        "speed": 100
+      }
+    },
+    {
+      "id": "fourth-of-july",
+      "name": "FOURTH OF JULY",
+      "author": "Michael-Civitillo",
+      "occasion": "Independence Day",
+      "description": "Red, white and blue in a slow wave.",
+      "pattern": {
+        "colors": [
+          "#FF0000",
+          "#FFFFFF",
+          "#0000FF"
+        ],
+        "counts": [
+          6,
+          6,
+          6
+        ],
+        "mode": 11,
+        "speed": 110
+      }
+    },
+    {
+      "id": "halloween",
+      "name": "HALLOWEEN",
+      "author": "Michael-Civitillo",
+      "occasion": "Halloween",
+      "description": "Orange and purple chasing each other, with lightning.",
+      "pattern": {
+        "colors": [
+          "#FF2800",
+          "#7800FF"
+        ],
+        "counts": [
+          4,
+          4
+        ],
+        "mode": 1,
+        "speed": 70,
+        "lightning": true
+      }
+    },
+    {
+      "id": "thanksgiving",
+      "name": "THANKSGIVING",
+      "author": "Michael-Civitillo",
+      "occasion": "Thanksgiving",
+      "description": "Warm harvest oranges and reds.",
+      "pattern": {
+        "colors": [
+          "#FF2800",
+          "#DC6414",
+          "#FF0000"
+        ],
+        "counts": [
+          3,
+          2,
+          1
+        ],
+        "mode": 0,
+        "speed": 127
+      }
+    },
+    {
+      "id": "hanukkah",
+      "name": "HANUKKAH",
+      "author": "Michael-Civitillo",
+      "occasion": "Hanukkah",
+      "description": "Blue and white, calm and bright.",
+      "pattern": {
+        "colors": [
+          "#0000FF",
+          "#FFFFFF"
+        ],
+        "counts": [
+          4,
+          2
+        ],
+        "mode": 0,
+        "speed": 127
+      }
+    }
+  ]
+}

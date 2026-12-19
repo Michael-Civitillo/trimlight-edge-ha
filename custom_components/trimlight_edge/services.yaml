@@ -101,3 +101,39 @@ get_patterns:
     entity:
       integration: trimlight_edge
       domain: light
+
+set_overlays:
+  target:
+    entity:
+      integration: trimlight_edge
+      domain: light
+  fields:
+    name:
+      required: true
+      example: "Christmas"
+      selector:
+        text:
+    snow:
+      selector:
+        boolean:
+    lightning:
+      selector:
+        boolean:
+
+create_backup:
+  target:
+    entity:
+      integration: trimlight_edge
+      domain: light
+
+restore_backup:
+  target:
+    entity:
+      integration: trimlight_edge
+      domain: light
+
+get_backup:
+  target:
+    entity:
+      integration: trimlight_edge
+      domain: light

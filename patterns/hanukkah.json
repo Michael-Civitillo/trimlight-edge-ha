@@ -1,0 +1,18 @@
+{
+  "name": "HANUKKAH",
+  "author": "Michael-Civitillo",
+  "occasion": "Hanukkah",
+  "description": "Blue and white, calm and bright.",
+  "pattern": {
+    "colors": [
+      "#0000FF",
+      "#FFFFFF"
+    ],
+    "counts": [
+      4,
+      2
+    ],
+    "mode": 0,
+    "speed": 127
+  }
+}

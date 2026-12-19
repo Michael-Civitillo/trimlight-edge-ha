@@ -354,3 +354,67 @@ class TrimlightApi:
             {"deviceId": device_id, "payload": {"id": effect_id}},
             attempts=1,
         )
+
+    async def set_overlays(
+        self, device_id: str, overlays: list[dict[str, int]]
+    ) -> None:
+        """Set the snow and lightning played over saved effects (API docs section 26).
+
+        ``overlays`` takes the place of the controller's whole list: each
+        entry is an ``overlayType`` and the ``targetEffect`` it plays over,
+        and an empty list takes every one away. Sending the same list twice
+        leaves the controller as once does, so this keeps the normal retry
+        policy. Like every command, it is answered with success whether or
+        not the controller acts on it.
+        """
+        await self._request(
+            "POST",
+            "/v1/oauth/resources/device/effect/overlay",
+            {"deviceId": device_id, "payload": {"overlayEffects": overlays}},
+        )
+
+    # ------------------------------------------------------------------ #
+    # Backup                                                               #
+    # ------------------------------------------------------------------ #
+
+    async def create_backup(self, device_id: str, label: str) -> None:
+        """Have Trimlight's cloud back a controller up (API docs section 28).
+
+        The cloud keeps one backup for each controller, so this one takes the
+        place of the one before it. ``label`` is the time it is made, written
+        the way the API takes it (see ``backup.backup_label``). The cloud
+        answers with success either way: ``get_backup`` tells whether it
+        holds the backup.
+        """
+        await self._request(
+            "POST",
+            "/v1/oauth/resources/device/data/backup",
+            {"deviceId": device_id, "payload": {"backupTime": label}},
+        )
+
+    async def get_backup(self, device_id: str) -> dict[str, Any] | None:
+        """Return the backup the cloud holds for a controller (API docs section 29).
+
+        Its ``backupKey``, which ``restore_backup`` takes, and its
+        ``backupTime``. None when the cloud answers with nothing.
+        """
+        payload = await self._request(
+            "POST",
+            "/v1/oauth/resources/device/data/backup/get",
+            {"deviceId": device_id},
+        )
+        return payload if isinstance(payload, dict) else None
+
+    async def restore_backup(self, device_id: str, backup_key: str) -> None:
+        """Put a controller back the way its backup has it (API docs section 30).
+
+        Sent once, like a delete: it replaces what the controller holds, and
+        what a restore that got no answer did is for the controller's own
+        report to say, not for a second restore close behind it.
+        """
+        await self._request(
+            "POST",
+            "/v1/oauth/resources/device/data/backup/restore",
+            {"deviceId": device_id, "payload": {"backupKey": backup_key}},
+            attempts=1,
+        )

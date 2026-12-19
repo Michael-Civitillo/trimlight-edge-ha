@@ -138,7 +138,7 @@
     },
     "delete_pattern": {
       "name": "Delete pattern",
-      "description": "Deletes one of the effects saved on the controller. The light has to be on, and the effect must not be the one it is showing, nor one that a timer, the rotation of patterns or an overlay on the controller uses. Home Assistant waits to see the effect gone from the controller, which takes ten to twenty seconds.",
+      "description": "Deletes one of the effects saved on the controller. The light has to be on, and the effect must not be the one it is showing, nor one that a timer or the rotation of patterns on the controller uses, nor one with snow or lightning played over it. Home Assistant waits to see the effect gone from the controller, which takes ten to twenty seconds.",
       "fields": {
         "name": {
           "name": "Name",
@@ -148,7 +148,37 @@
     },
     "get_patterns": {
       "name": "Get patterns",
-      "description": "Returns the effects saved on the controller, each described by the fields that Save pattern takes, with whether the controller's timers use it."
+      "description": "Returns the effects saved on the controller, each described by the fields that Save pattern takes, with whether the controller's timers use it and whether snow or lightning plays over it."
+    },
+    "set_overlays": {
+      "name": "Set snow and lightning",
+      "description": "Turns the controller's snow or lightning effect on or off over one of the effects saved on the controller. It plays over that effect whenever the controller shows it. The light has to be on. Home Assistant waits to see the change on the controller, which takes ten to twenty seconds.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "The name of the saved effect, as the light's effect list shows it."
+        },
+        "snow": {
+          "name": "Snow",
+          "description": "Whether the controller plays snow over the effect. Left out, it stays as it is."
+        },
+        "lightning": {
+          "name": "Lightning",
+          "description": "Whether the controller plays lightning over the effect. Left out, it stays as it is."
+        }
+      }
+    },
+    "create_backup": {
+      "name": "Back up controller",
+      "description": "Has Trimlight's cloud back up the controller's data. The cloud keeps one backup of each controller, so this replaces the one it had. The light has to be on."
+    },
+    "restore_backup": {
+      "name": "Restore controller",
+      "description": "Puts the controller back the way Trimlight's cloud has it backed up. Effects saved since the backup was made are lost. The light has to be on, and this takes ten to twenty seconds."
+    },
+    "get_backup": {
+      "name": "Get backup",
+      "description": "Returns whether Trimlight's cloud holds a backup of the controller, and when it was made."
     }
   },
   "selector": {

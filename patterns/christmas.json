@@ -1,0 +1,20 @@
+{
+  "name": "CHRISTMAS",
+  "author": "Michael-Civitillo",
+  "occasion": "Christmas",
+  "description": "Classic red, green and warm white, standing still.",
+  "pattern": {
+    "colors": [
+      "#FF0000",
+      "#00FF00",
+      "#DC6414"
+    ],
+    "counts": [
+      3,
+      3,
+      2
+    ],
+    "mode": 0,
+    "speed": 127
+  }
+}

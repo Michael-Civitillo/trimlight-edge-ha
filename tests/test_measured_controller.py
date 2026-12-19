@@ -2074,11 +2074,12 @@ async def test_pattern_is_saved_on_a_light_that_is_on_at_once(hass, caplog):
         assert described["Game Day"] == {
             "name": "Game Day", "colors": ["#0000FF", "#FFC800"], "counts": [4, 4],
             "mode": 0, "speed": 100, "brightness": saved_at["Game Day"],
-            "in_use": False,
+            "in_use": False, "snow": False, "lightning": False,
         }
         assert described["Aurora"] == {
             "name": "Aurora", "builtin": 42, "pixel_len": 10, "reverse": False,
             "speed": 100, "brightness": saved_at["Aurora"], "in_use": False,
+            "snow": False, "lightning": False,
         }
 
 

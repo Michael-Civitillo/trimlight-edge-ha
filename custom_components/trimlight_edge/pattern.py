@@ -31,10 +31,12 @@ from .const import (
     ATTR_BUILTIN,
     ATTR_COLORS,
     ATTR_COUNTS,
+    ATTR_LIGHTNING,
     ATTR_MODE,
     ATTR_NAME,
     ATTR_PIXEL_LEN,
     ATTR_REVERSE,
+    ATTR_SNOW,
     ATTR_SPEED,
     EFFECT_CATEGORY_BUILTIN,
     EFFECT_CATEGORY_CUSTOM,
@@ -171,6 +173,14 @@ SAVE_PATTERN_SCHEMA: dict[vol.Marker, Any] = {
 # the controller has, and those were not all named by Home Assistant.
 DELETE_PATTERN_SCHEMA: dict[vol.Marker, Any] = {
     vol.Required(ATTR_NAME): cv.string,
+}
+
+# The snow and lightning played over a saved effect, named the same way. One
+# that is left out stays as the controller has it.
+SET_OVERLAYS_SCHEMA: dict[vol.Marker, Any] = {
+    vol.Required(ATTR_NAME): cv.string,
+    vol.Optional(ATTR_SNOW): cv.boolean,
+    vol.Optional(ATTR_LIGHTNING): cv.boolean,
 }
 
 

@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.0.0] - Unreleased
 
-🎉 **You can now design your own light patterns right in Home Assistant, no Trimlight app needed.** That's the big news in 2.0. The other news is housekeeping: the integration has a new name under the hood, and that takes a minute of your time when you update.
+🎉 **You can now design your own light patterns right in Home Assistant, no Trimlight app needed, and share them with other Trimlight owners.** That's the big news in 2.0. The other news is housekeeping: the integration has a new name under the hood, and that takes a minute of your time when you update.
 
 ### 🎨 Meet the Pattern Designer
 
@@ -24,9 +24,27 @@ Want a new look for the house? You don't have to reach for the Trimlight app any
 
 There's nothing extra to install. Once you've updated and restarted, open a dashboard, choose **Edit dashboard**, then **Add card**, and search for **Trimlight**. If the card isn't there yet, reload the browser tab or reopen the Home Assistant app.
 
-More of an automations person? Saving, deleting and listing patterns work as actions too, and a pattern sent from an automation can now have bulbs that stay off. The README shows [how to use the card](https://github.com/Michael-Civitillo/trimlight-edge-ha#-pattern-designer) and [the new actions](https://github.com/Michael-Civitillo/trimlight-edge-ha#-save-and-delete-patterns-from-automations).
+### ❄️ Let it snow
 
-One heads-up: saving a pattern uses the same commands the color picker has used all along. Deleting a pattern and bulbs that stay off are new, and so far they've been tested against a simulated controller, not on real lights. If either one acts up on yours, please [open an issue](https://github.com/Michael-Civitillo/trimlight-edge-ha/issues).
+Tick **Snow** or **Lightning**, save, and the controller plays its snow or lightning effect on top of your pattern, every time it shows it. It works on any saved pattern, the ones you made in the Trimlight app too.
+
+### 🤝 Share your patterns
+
+Made something you're proud of? Tap **Share** and you get a pattern code you can send to anyone with the card. They paste it into **Open a pattern code**, and your pattern is on their card, ready to try.
+
+Want everyone to see it? **Add it to the gallery** opens a GitHub form with your pattern already filled in. Once it's in, it shows up under **Browse the gallery** in every Pattern Designer card. The gallery starts with a dozen patterns to get you going: Christmas, Halloween, the Fourth of July and more.
+
+<img src="https://raw.githubusercontent.com/Michael-Civitillo/trimlight-edge-ha/v2.0.0/images/gallery-and-sharing.png" alt="The gallery of shared patterns in the card, and a pattern with snow ready to share" width="640">
+
+### 💾 Back it up
+
+The card's new **Backup** section has Trimlight's cloud back up your controller, and puts it back the way it was if you need to. Handy before a big clean-out of old patterns.
+
+### 🤖 For automations
+
+Saving, deleting and listing patterns, snow and lightning, and backups all work as actions too. A pattern sent from an automation can now have bulbs that stay off. The README shows [how to use the card](https://github.com/Michael-Civitillo/trimlight-edge-ha#-pattern-designer) and the new actions for [patterns](https://github.com/Michael-Civitillo/trimlight-edge-ha#-save-and-delete-patterns-from-automations) and for [snow, lightning and backups](https://github.com/Michael-Civitillo/trimlight-edge-ha#-snow-lightning-and-backups-from-automations).
+
+One heads-up: saving a pattern uses the same commands the color picker has used all along. Deleting a pattern, bulbs that stay off, snow and lightning, and backups are new, and so far they've been tested against a simulated controller, not on real lights. If any of them acts up on yours, please [open an issue](https://github.com/Michael-Civitillo/trimlight-edge-ha/issues).
 
 ### 🏷️ Why the new name?
 

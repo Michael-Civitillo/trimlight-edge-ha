@@ -31,14 +31,20 @@ from custom_components.trimlight_edge.const import (
     EFFECT_CATEGORY_CUSTOM,
     HA_COLOR_EFFECT_NAME,
     PATTERN_MAX_SAVED,
+    SERVICE_CREATE_BACKUP,
     SERVICE_DELETE_PATTERN,
+    SERVICE_GET_BACKUP,
     SERVICE_GET_PATTERNS,
+    SERVICE_RESTORE_BACKUP,
     SERVICE_SAVE_PATTERN,
+    SERVICE_SET_OVERLAYS,
     SERVICE_SHOW_PATTERN,
     UPDATE_INTERVAL,
 )
 from custom_components.trimlight_edge.coordinator import SHADOW_SETTLE
 from custom_components.trimlight_edge.light import (
+    _BACKUP_LOOKS,
+    _BACKUP_SETTLE,
     _COMMAND_COOLDOWN,
     _CONFIRM_AFTER,
     _DELETE_CLEARANCE,
@@ -46,6 +52,7 @@ from custom_components.trimlight_edge.light import (
     _QUIET_AFTER_TURN_ON,
     _QUIET_LIMIT,
     _REPORT_CLEARANCE,
+    _RESTORE_SETTLE,
     _WAKE_SETTLE,
     _api_color_to_hs,
     _effect_category,
@@ -6156,6 +6163,7 @@ async def test_get_patterns_describes_each_saved_effect(hass, mock_api):
             MOCK_DEVICE_ID: {
                 **device,
                 "effects": [*device["effects"], _BUILTIN_EFFECT, zoned, _COLOUR_SLOT],
+                "overlayEffects": [{"overlayType": 0, "targetEffect": 5}],
             }
         },
         entry_id="test_entry_get", unique_id="test_client_id_get",
@@ -6175,6 +6183,8 @@ async def test_get_patterns_describes_each_saved_effect(hass, mock_api):
         "speed": 127,
         "brightness": 255,
         "in_use": False,
+        "snow": False,
+        "lightning": False,
     }
     assert by_name[_BUILTIN_EFFECT["name"]] == {
         "name": _BUILTIN_EFFECT["name"],
@@ -6184,9 +6194,12 @@ async def test_get_patterns_describes_each_saved_effect(hass, mock_api):
         "speed": _BUILTIN_EFFECT["speed"],
         "brightness": _BUILTIN_EFFECT["brightness"],
         "in_use": False,
+        "snow": False,
+        "lightning": False,
     }
     # A section the pattern passes by, an entry that lights nothing, and one
-    # longer than save_pattern takes, which the Trimlight app allows.
+    # longer than save_pattern takes, which the Trimlight app allows. Lightning
+    # plays over it, which does not make it an effect in use.
     assert by_name["ZONED"] == {
         "name": "ZONED",
         "colors": ["#FF0000", "skip", "#0000FF"],
@@ -6195,17 +6208,24 @@ async def test_get_patterns_describes_each_saved_effect(hass, mock_api):
         "speed": 10,
         "brightness": 0,
         "in_use": False,
+        "snow": False,
+        "lightning": True,
     }
     assert response["count"] == 5
     assert response["max_patterns"] == PATTERN_MAX_SAVED
     assert response["reserved_names"] == [HA_COLOR_EFFECT_NAME]
     assert response["problem"] is None
+    assert response["overlays_problem"] is None
     assert response["on_timer"] is False
     assert mock_api.mock_calls == []
 
 
 async def test_get_patterns_says_which_effects_the_controller_uses(hass, mock_api):
-    """An effect a timer, the rotation or an overlay uses is marked as in use."""
+    """An effect a timer or the rotation uses is marked as in use.
+
+    Snow or lightning over an effect is said apart: those can be turned off
+    from Home Assistant, a timer cannot.
+    """
     device = MOCK_COORDINATOR_DATA[MOCK_DEVICE_ID]
     spare = {**device["effects"][0], "id": 3, "name": "SPARE"}
     await _setup_integration(
@@ -6224,8 +6244,13 @@ async def test_get_patterns_says_which_effects_the_controller_uses(hass, mock_ap
     )
     response = await _get_patterns(hass)
 
-    assert {p["name"]: p["in_use"] for p in response["patterns"]} == {
-        "NEW YEAR": True, "INDEPENDENCE DAY": True, "SPARE": False,
+    assert {
+        p["name"]: (p["in_use"], p["snow"], p["lightning"])
+        for p in response["patterns"]
+    } == {
+        "NEW YEAR": (False, True, False),
+        "INDEPENDENCE DAY": (True, False, False),
+        "SPARE": (False, False, False),
     }
     assert response["on_timer"] is True
 
@@ -6267,7 +6292,9 @@ async def test_get_patterns_leaves_out_effects_that_cannot_be_named_or_shown(
     response = await _get_patterns(hass)
 
     # An effect that is neither kind comes back with its name alone.
-    assert response["patterns"] == [{"name": "Odd", "in_use": False}]
+    assert response["patterns"] == [
+        {"name": "Odd", "in_use": False, "snow": False, "lightning": False}
+    ]
     # All three take up one of the places the controller has for effects.
     assert response["count"] == 3
 
@@ -6578,14 +6605,10 @@ async def test_delete_pattern_needs_the_light_on(hass, mock_api):
             {"combinedEffect": {"effectIds": [1, 2], "interval": 5}},
             "the rotation of patterns",
         ),
-        (
-            {"overlayEffects": [{"overlayType": 0, "targetEffect": 2}]},
-            "a lightning or snow overlay",
-        ),
     ],
 )
 async def test_effect_the_controller_uses_is_not_deleted(hass, mock_api, uses, what):
-    """An effect a timer, the rotation or an overlay names is left where it is.
+    """An effect a timer or the rotation names is left where it is.
 
     The Trimlight app refuses to delete one ("pattern is being used"). What a
     controller does with a timer whose effect is gone is not known, so it is
@@ -6598,6 +6621,34 @@ async def test_effect_the_controller_uses_is_not_deleted(hass, mock_api, uses, w
         entry_id="test_entry_delete_used", unique_id="test_client_id_delete_used",
     )
     with pytest.raises(ServiceValidationError, match=f"is used by {what}"):
+        await _delete_pattern(hass, "INDEPENDENCE DAY")
+
+    assert mock_api.mock_calls == []
+
+
+@pytest.mark.parametrize("overlay_type", [0, 1])
+async def test_effect_with_snow_or_lightning_is_not_deleted(
+    hass, mock_api, overlay_type
+):
+    """An effect snow or lightning plays over is kept until those are off.
+
+    What a controller does with an overlay whose effect is gone is not known.
+    Unlike a timer, an overlay can be turned off from Home Assistant, so the
+    refusal says how; the designer card does it ahead of a delete.
+    """
+    device = {
+        **MOCK_COORDINATOR_DATA[MOCK_DEVICE_ID],
+        "overlayEffects": [{"overlayType": overlay_type, "targetEffect": 2}],
+    }
+    await _setup_integration(
+        hass, mock_api, coordinator_data={MOCK_DEVICE_ID: device},
+        entry_id="test_entry_delete_overlay",
+        unique_id="test_client_id_delete_overlay",
+    )
+    with pytest.raises(
+        ServiceValidationError,
+        match=r"has snow or lightning played over it on the controller\. Turn",
+    ):
         await _delete_pattern(hass, "INDEPENDENCE DAY")
 
     assert mock_api.mock_calls == []
@@ -6853,3 +6904,845 @@ async def test_designer_actions_reach_the_lights_of_every_account(hass, mock_api
     assert [p["name"] for p in response[_entity_id()]["patterns"]] == [
         "NEW YEAR", "INDEPENDENCE DAY",
     ]
+
+
+# --------------------------------------------------------------------------- #
+# Snow and lightning                                                            #
+# --------------------------------------------------------------------------- #
+
+_SNOW, _LIGHTNING = 1, 0
+
+
+def _overlay_list(*entries):
+    """Return overlays as the controller reports them, from (type, effect) pairs."""
+    return [{"overlayType": kind, "targetEffect": target} for kind, target in entries]
+
+
+async def _setup_with_overlays(hass, mock_api, overlays, key, **device):
+    """Set up the test device, reporting ``overlays``, and return the coordinator."""
+    mock_api.get_device.return_value = {
+        **MOCK_DEVICE_DETAIL, "overlayEffects": overlays, **device
+    }
+    return await _setup_integration(
+        hass, mock_api,
+        coordinator_data={
+            MOCK_DEVICE_ID: {
+                **MOCK_COORDINATOR_DATA[MOCK_DEVICE_ID],
+                "overlayEffects": overlays,
+                **device,
+            }
+        },
+        entry_id=f"test_entry_{key}", unique_id=f"test_client_id_{key}",
+    )
+
+
+def _controller_takes_overlays(
+    mock_api, timeline=None, *, acts=True, slow=0, answer=None
+):
+    """Have the mocked controller carry out the snow and lightning it is sent, or not.
+
+    The list it acts on is the one it reports from then on, or only after
+    ``slow`` more reports. Without ``acts`` it keeps the list it had, and the
+    cloud answers success all the same, unless ``answer`` is an error to
+    answer with. Each list sent is noted in ``timeline`` as (type, effect)
+    pairs, given one. Chains on to what ``get_device`` did before.
+    """
+    inner = mock_api.get_device.side_effect
+    taken = {"list": None, "left": 0}
+
+    async def set_overlays(device_id, overlays):
+        if timeline is not None:
+            timeline.append(
+                ("overlays", [(o["overlayType"], o["targetEffect"]) for o in overlays])
+            )
+        if acts:
+            taken["list"], taken["left"] = overlays, slow
+        if answer is not None:
+            raise answer
+
+    async def get_device(device_id):
+        if inner is not None:
+            detail = await inner(device_id)
+        else:
+            detail = mock_api.get_device.return_value
+        if taken["list"] is None:
+            return detail
+        if taken["left"] > 0:
+            taken["left"] -= 1
+            return detail
+        return {**detail, "overlayEffects": taken["list"]}
+
+    mock_api.set_overlays.side_effect = set_overlays
+    mock_api.get_device.side_effect = get_device
+
+
+async def _set_overlays(hass, name, **fields):
+    await hass.services.async_call(
+        DOMAIN, SERVICE_SET_OVERLAYS, {"entity_id": _entity_id(), "name": name, **fields},
+        blocking=True,
+    )
+
+
+def _overlays_of(patterns, name):
+    (pattern,) = [p for p in patterns["patterns"] if p["name"] == name]
+    return pattern["snow"], pattern["lightning"]
+
+
+async def test_set_overlays_sends_the_whole_list_and_sees_it_carried_out(
+    hass, mock_api, pauses, clock
+):
+    """Snow goes on for one effect, and every other effect keeps what it had.
+
+    The API only takes the controller's list whole, so it goes back with the
+    lightning on NEW YEAR in it. It is sent the way a delete is: on its own,
+    and then looked for in the controller's report, which settles it.
+    """
+    await _setup_with_overlays(
+        hass, mock_api, _overlay_list((_LIGHTNING, 1)), "overlays_on"
+    )
+    _note_commands(mock_api, pauses)
+    _controller_takes_overlays(mock_api, pauses)
+    pauses.clear()
+
+    await _set_overlays(hass, "INDEPENDENCE DAY", snow=True)
+
+    assert pauses == [("overlays", [(_LIGHTNING, 1), (_SNOW, 2)]), *_LOOK]
+    mock_api.set_overlays.assert_awaited_once_with(
+        MOCK_DEVICE_ID, _overlay_list((_LIGHTNING, 1), (_SNOW, 2))
+    )
+    patterns = await _get_patterns(hass)
+    assert _overlays_of(patterns, "INDEPENDENCE DAY") == (True, False)
+    assert _overlays_of(patterns, "NEW YEAR") == (False, True)
+    assert patterns["overlays_problem"] is None
+    # Nothing else was sent, and the light is as it was.
+    mock_api.set_switch_state.assert_not_awaited()
+    mock_api.save_effect.assert_not_awaited()
+    assert hass.states.get(_entity_id()).state == STATE_ON
+
+
+async def test_set_overlays_leaves_alone_what_is_not_named(hass, mock_api, pauses, clock):
+    """An overlay the call does not name stays as the controller has it."""
+    await _setup_with_overlays(
+        hass, mock_api, _overlay_list((_SNOW, 1), (_LIGHTNING, 1), (_SNOW, 2)),
+        "overlays_keep",
+    )
+    _controller_takes_overlays(mock_api, pauses)
+    pauses.clear()
+
+    await _set_overlays(hass, "NEW YEAR", lightning=False)
+
+    assert pauses == [("overlays", [(_SNOW, 1), (_SNOW, 2)]), *_LOOK]
+    assert _overlays_of(await _get_patterns(hass), "NEW YEAR") == (True, False)
+
+
+async def test_set_overlays_already_so_sends_nothing(hass, mock_api, pauses, clock):
+    """Overlays that are already as asked are not sent again."""
+    await _setup_with_overlays(
+        hass, mock_api, _overlay_list((_SNOW, 2)), "overlays_same"
+    )
+    _controller_takes_overlays(mock_api, pauses)
+    pauses.clear()
+
+    await _set_overlays(hass, "INDEPENDENCE DAY", snow=True, lightning=False)
+
+    assert pauses == []
+    mock_api.set_overlays.assert_not_awaited()
+
+
+async def test_set_overlays_needs_snow_or_lightning(hass, mock_api):
+    """A call that names neither has nothing to do, and says so."""
+    await _setup_with_overlays(hass, mock_api, [], "overlays_neither")
+
+    with pytest.raises(ServiceValidationError, match="Say whether 'snow', 'lightning'"):
+        await _set_overlays(hass, "NEW YEAR")
+    mock_api.set_overlays.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("device", "name", "match"),
+    [
+        ({}, "NOT THERE", "Effect 'NOT THERE' not found"),
+        # A controller that does not report its overlays: the list sent back
+        # would take away the ones it has.
+        ({"overlayEffects": None, "_drop": True}, "NEW YEAR", "does not report the snow"),
+        (
+            {"overlayEffects": [{"overlayType": "snow", "targetEffect": 1}]},
+            "NEW YEAR",
+            "does not report the snow",
+        ),
+        ({"switchState": 0}, "NEW YEAR", "Turn the light on before setting"),
+        ({"_detail_stale": True}, "NEW YEAR", "may be out of date"),
+    ],
+)
+async def test_set_overlays_refuses_what_it_cannot_set_safely(
+    hass, mock_api, device, name, match
+):
+    """No such effect, overlays it cannot read whole, a light that is off, an old list."""
+    device = dict(device)
+    if device.pop("_drop", False):
+        data = {
+            key: value
+            for key, value in MOCK_COORDINATOR_DATA[MOCK_DEVICE_ID].items()
+            if key != "overlayEffects"
+        }
+    else:
+        data = {**MOCK_COORDINATOR_DATA[MOCK_DEVICE_ID], **device}
+    await _setup_integration(
+        hass, mock_api, coordinator_data={MOCK_DEVICE_ID: data},
+        entry_id="test_entry_overlays_refused",
+        unique_id="test_client_id_overlays_refused",
+    )
+    mock_api.reset_mock()
+
+    with pytest.raises(ServiceValidationError, match=match):
+        await _set_overlays(hass, name, snow=True)
+
+    assert mock_api.mock_calls == []
+
+
+async def test_set_overlays_a_null_list_counts_as_none(hass, mock_api, pauses, clock):
+    """``null`` is how the API takes "no overlays", so it is read as an empty list."""
+    await _setup_with_overlays(hass, mock_api, None, "overlays_null")
+    _controller_takes_overlays(mock_api, pauses)
+    pauses.clear()
+
+    await _set_overlays(hass, "NEW YEAR", lightning=True)
+
+    assert pauses == [("overlays", [(_LIGHTNING, 1)]), *_LOOK]
+
+
+async def test_set_overlays_looks_again_while_the_report_lags(
+    hass, mock_api, pauses, clock
+):
+    """One report from before the overlays took settles nothing."""
+    await _setup_with_overlays(hass, mock_api, [], "overlays_lag")
+    _controller_takes_overlays(mock_api, pauses, slow=1)
+    pauses.clear()
+
+    await _set_overlays(hass, "NEW YEAR", snow=True)
+
+    assert pauses == [("overlays", [(_SNOW, 1)]), *_LOOK, *_LOOK]
+
+
+async def test_set_overlays_the_controller_did_not_act_on_fails(
+    hass, mock_api, pauses, clock
+):
+    """The cloud answers with success either way, so the report is what counts.
+
+    Read since, the list Home Assistant has is the controller's own, so the
+    overlays can be sent again at once.
+    """
+    await _setup_with_overlays(hass, mock_api, [], "overlays_deaf")
+    _controller_takes_overlays(mock_api, pauses, acts=False)
+    pauses.clear()
+
+    with pytest.raises(HomeAssistantError, match="so it did not act on them"):
+        await _set_overlays(hass, "NEW YEAR", snow=True)
+
+    assert pauses == [("overlays", [(_SNOW, 1)]), *(_LOOK * _DELETE_LOOKS)]
+    patterns = await _get_patterns(hass)
+    assert _overlays_of(patterns, "NEW YEAR") == (False, False)
+    assert patterns["overlays_problem"] is None
+
+    _controller_takes_overlays(mock_api, pauses)
+    await _set_overlays(hass, "NEW YEAR", snow=True)
+    assert _overlays_of(await _get_patterns(hass), "NEW YEAR") == (True, False)
+
+
+async def test_set_overlays_refused_by_the_cloud_fails_at_once(
+    hass, mock_api, pauses, clock
+):
+    """Overlays the cloud refuses reached no controller: there is nothing to look for."""
+    await _setup_with_overlays(hass, mock_api, [], "overlays_refused")
+    _controller_takes_overlays(
+        mock_api, pauses, acts=False,
+        answer=TrimlightApiError("API error 12999: Internal API error", code=12999),
+    )
+    pauses.clear()
+
+    with pytest.raises(
+        HomeAssistantError, match="Failed to set the snow and lightning of 'NEW YEAR'"
+    ):
+        await _set_overlays(hass, "NEW YEAR", snow=True)
+
+    assert pauses == [("overlays", [(_SNOW, 1)])]
+    assert (await _get_patterns(hass))["overlays_problem"] is None
+
+
+@pytest.mark.parametrize("acts", [True, False])
+async def test_set_overlays_that_got_no_answer_is_settled_by_the_report(
+    hass, mock_api, pauses, clock, acts
+):
+    """Sent once; what the report then shows says whether it took."""
+    await _setup_with_overlays(hass, mock_api, [], f"overlays_quiet_{acts}")
+    _controller_takes_overlays(
+        mock_api, pauses, acts=acts, answer=TrimlightApiError("Request timed out")
+    )
+    pauses.clear()
+
+    if acts:
+        await _set_overlays(hass, "NEW YEAR", snow=True)
+        assert pauses == [("overlays", [(_SNOW, 1)]), *_LOOK]
+    else:
+        with pytest.raises(HomeAssistantError, match="Request timed out"):
+            await _set_overlays(hass, "NEW YEAR", snow=True)
+    mock_api.set_overlays.assert_awaited_once()
+
+
+async def test_set_overlays_that_could_not_be_checked_holds_back_more(
+    hass, mock_api, pauses, clock
+):
+    """With no report to see them in, the list is not sent again changed.
+
+    Sent changed, it would carry what Home Assistant last read, which the
+    overlays sent may already have replaced. A report the controller was
+    asked for after them settles it.
+    """
+    coordinator = await _setup_with_overlays(hass, mock_api, [], "overlays_blind")
+    await _poll(hass, coordinator, mock_api, switch_state=1, overlayEffects=[])
+    _controller_takes_overlays(mock_api, pauses)
+    # Polls are kept away while another light of the account comes on.
+    coordinator.leave_alone("another_device", 600)
+    pauses.clear()
+
+    with pytest.raises(HomeAssistantError, match="could not read the controller's report"):
+        await _set_overlays(hass, "NEW YEAR", snow=True)
+
+    # Each look's poll is kept away as well.
+    assert pauses == [
+        ("overlays", [(_SNOW, 1)]), *([("light", _DELETE_CLEARANCE)] * _DELETE_LOOKS)
+    ]
+    patterns = await _get_patterns(hass)
+    not_known = "has not been able to read them back"
+    assert not_known in patterns["overlays_problem"]
+    assert patterns["problem"] is None
+    with pytest.raises(ServiceValidationError, match=not_known):
+        await _set_overlays(hass, "INDEPENDENCE DAY", lightning=True)
+    mock_api.set_overlays.assert_awaited_once()
+
+    coordinator.leave_alone("another_device", 0.0)
+    clock.now += _DELETE_CLEARANCE
+    await coordinator.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    patterns = await _get_patterns(hass)
+    assert patterns["overlays_problem"] is None
+    assert _overlays_of(patterns, "NEW YEAR") == (True, False)
+
+
+async def test_set_overlays_whose_report_cannot_be_read_says_why(
+    hass, mock_api, pauses, clock
+):
+    """A report that fails leaves the effects list in doubt as well, and says so."""
+    coordinator = await _setup_with_overlays(hass, mock_api, [], "overlays_unread")
+    _controller_takes_overlays(mock_api, pauses)
+    mock_api.get_device.side_effect = TrimlightApiError("Request timed out")
+
+    with pytest.raises(HomeAssistantError, match="could not read the controller's report"):
+        await _set_overlays(hass, "NEW YEAR", snow=True)
+
+    patterns = await _get_patterns(hass)
+    assert "has not been able to read them back" in patterns["overlays_problem"]
+    assert "may be out of date" in patterns["problem"]
+
+    mock_api.get_device.side_effect = None
+    await _poll(
+        hass, coordinator, mock_api, switch_state=1,
+        overlayEffects=_overlay_list((_SNOW, 1)),
+    )
+    patterns = await _get_patterns(hass)
+    assert patterns["overlays_problem"] is None
+    assert patterns["problem"] is None
+
+
+async def test_set_overlays_on_a_pattern_saved_a_moment_ago_waits_for_the_list(
+    hass, mock_api, pauses, clock
+):
+    """The overlays go to the controller by the effect's id, read from its list first.
+
+    A pattern saved moments ago is known from Home Assistant's own record
+    alone, as for a delete. Once the list has it, the overlays go to the id
+    the save came back with.
+    """
+    await _setup_with_overlays(hass, mock_api, [], "overlays_fresh")
+    _note_commands(mock_api, pauses)
+    _controller_takes_deletes(mock_api)
+    await _save_pattern(hass, **_GAME_DAY)
+    _controller_lists_after(
+        mock_api, _stored(99, "Game Day", _OWN_PATTERN_SENT), reports=0
+    )
+    _controller_takes_overlays(mock_api, pauses)
+    pauses.clear()
+
+    await _set_overlays(hass, "Game Day", snow=True, lightning=True)
+
+    assert pauses == [
+        ("light", _DELETE_CLEARANCE),
+        ("poll", SHADOW_SETTLE),
+        ("overlays", [(_SNOW, 99), (_LIGHTNING, 99)]),
+        *_LOOK,
+    ]
+    assert _overlays_of(await _get_patterns(hass), "Game Day") == (True, True)
+
+
+async def test_effect_with_its_overlays_turned_off_can_be_deleted(
+    hass, mock_api, pauses, clock
+):
+    """Turning off an effect's snow and lightning frees it to be deleted."""
+    await _setup_with_overlays(
+        hass, mock_api, _overlay_list((_SNOW, 2), (_LIGHTNING, 1)), "overlays_delete"
+    )
+    _controller_takes_deletes(mock_api, pauses)
+    _controller_takes_overlays(mock_api, pauses)
+    pauses.clear()
+
+    await _set_overlays(hass, "INDEPENDENCE DAY", snow=False)
+    await _delete_pattern(hass, "INDEPENDENCE DAY")
+
+    assert pauses == [
+        ("overlays", [(_LIGHTNING, 1)]), *_LOOK,
+        ("delete", 2), *_LOOK,
+    ]
+    assert _effect_list(hass) == ["NEW YEAR"]
+
+
+# --------------------------------------------------------------------------- #
+# Backup and restore                                                            #
+# --------------------------------------------------------------------------- #
+
+_HELD = {"backupKey": "key-1", "backupTime": "2026-11-01 09:30:00 EST"}
+
+
+def _cloud_keeps_backups(mock_api, timeline=None, *, held=_HELD, makes=True, answer=None):
+    """Have the mocked cloud hold ``held``, and a new backup once it is sent one.
+
+    Without ``makes`` it keeps holding the old one; ``answer`` is an error to
+    answer the backup with. Each backup is noted in ``timeline`` by its label.
+    """
+    holding = {"backup": held}
+
+    async def create_backup(device_id, label):
+        if timeline is not None:
+            timeline.append(("backup", label))
+        if makes:
+            holding["backup"] = {"backupKey": "key-2", "backupTime": label}
+        if answer is not None:
+            raise answer
+
+    async def get_backup(device_id):
+        return holding["backup"]
+
+    mock_api.create_backup.side_effect = create_backup
+    mock_api.get_backup.side_effect = get_backup
+    return holding
+
+
+async def _create_backup(hass):
+    await hass.services.async_call(
+        DOMAIN, SERVICE_CREATE_BACKUP, {"entity_id": _entity_id()}, blocking=True
+    )
+
+
+async def _restore_backup(hass):
+    await hass.services.async_call(
+        DOMAIN, SERVICE_RESTORE_BACKUP, {"entity_id": _entity_id()}, blocking=True
+    )
+
+
+async def _get_backup(hass):
+    response = await hass.services.async_call(
+        DOMAIN, SERVICE_GET_BACKUP, {"entity_id": _entity_id()},
+        blocking=True, return_response=True,
+    )
+    return response[_entity_id()]
+
+
+_LABEL = re.compile(
+    r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} (HST|HDT|AKST|AKDT|PST|PDT|MST|MDT|CST|CDT|EST|EDT)"
+)
+
+
+async def test_create_backup_labels_it_and_sees_the_cloud_hold_it(
+    hass, mock_api, pauses, clock
+):
+    """The backup is labelled with the time, as the API takes it, and looked for.
+
+    Sent the way a delete is, on its own, and the call returns once the
+    cloud holds a backup with that label.
+    """
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_backup", unique_id="test_client_id_backup",
+    )
+    _cloud_keeps_backups(mock_api, pauses)
+    pauses.clear()
+
+    await _create_backup(hass)
+
+    ((step, label), *looks) = pauses
+    assert step == "backup"
+    assert _LABEL.fullmatch(label)
+    assert looks == [("light", _BACKUP_SETTLE)]
+    assert mock_api.get_backup.await_count == 2  # Before, and the first look.
+    mock_api.set_switch_state.assert_not_awaited()
+    backup = await _get_backup(hass)
+    assert backup["backed_up"] is True
+    assert backup["label"] == label
+
+
+async def test_create_backup_counts_a_backup_the_cloud_labels_its_own_way(
+    hass, mock_api, pauses, clock
+):
+    """A backup that is not the one held before is the new one, however it is labelled."""
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_backup_own", unique_id="test_client_id_backup_own",
+    )
+    holding = _cloud_keeps_backups(mock_api, pauses, makes=False)
+
+    async def create_backup(device_id, label):
+        pauses.append(("backup", label))
+        holding["backup"] = {"backupKey": "key-1", "backupTime": "19/12/2026 10:00"}
+
+    mock_api.create_backup.side_effect = create_backup
+    pauses.clear()
+
+    await _create_backup(hass)
+
+    assert pauses[1:] == [("light", _BACKUP_SETTLE)]
+
+
+async def test_create_backup_the_cloud_does_not_hold_fails(hass, mock_api, pauses, clock):
+    """Still holding the old backup after the last look, the cloud did not make one."""
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_backup_none", unique_id="test_client_id_backup_none",
+    )
+    _cloud_keeps_backups(mock_api, pauses, makes=False)
+    pauses.clear()
+
+    with pytest.raises(HomeAssistantError, match="but does not hold it"):
+        await _create_backup(hass)
+
+    assert pauses[1:] == [("light", _BACKUP_SETTLE)] * _BACKUP_LOOKS
+
+
+async def test_create_backup_refused_by_the_cloud_fails_at_once(
+    hass, mock_api, pauses, clock
+):
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_backup_refused", unique_id="test_client_id_backup_refused",
+    )
+    _cloud_keeps_backups(
+        mock_api, pauses, makes=False,
+        answer=TrimlightApiError("API error 12999: Internal API error", code=12999),
+    )
+    pauses.clear()
+
+    with pytest.raises(HomeAssistantError, match=r"Failed to back up .*12999"):
+        await _create_backup(hass)
+
+    assert len(pauses) == 1
+
+
+@pytest.mark.parametrize("makes", [True, False])
+async def test_create_backup_that_got_no_answer_is_settled_by_what_the_cloud_holds(
+    hass, mock_api, pauses, clock, makes
+):
+    await _setup_integration(
+        hass, mock_api,
+        entry_id=f"test_entry_backup_quiet_{makes}",
+        unique_id=f"test_client_id_backup_quiet_{makes}",
+    )
+    _cloud_keeps_backups(
+        mock_api, pauses, makes=makes, answer=TrimlightApiError("Request timed out")
+    )
+
+    if makes:
+        await _create_backup(hass)
+    else:
+        with pytest.raises(HomeAssistantError, match=r"Failed to back up .*timed out"):
+            await _create_backup(hass)
+    mock_api.create_backup.assert_awaited_once()
+
+
+async def test_create_backup_needs_to_read_the_backup_held_before(
+    hass, mock_api, pauses, clock
+):
+    """Without the backup held before, a new one could not be told apart: nothing is sent."""
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_backup_unread", unique_id="test_client_id_backup_unread",
+    )
+    mock_api.get_backup.side_effect = TrimlightApiError("Request timed out")
+
+    with pytest.raises(HomeAssistantError, match="before making a new one"):
+        await _create_backup(hass)
+
+    mock_api.create_backup.assert_not_awaited()
+
+
+async def test_create_backup_that_cannot_be_read_back_says_so(
+    hass, mock_api, pauses, clock
+):
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_backup_blind", unique_id="test_client_id_backup_blind",
+    )
+    _cloud_keeps_backups(mock_api, pauses)
+    reads = [_HELD]
+
+    async def get_backup(device_id):
+        if reads:
+            return reads.pop()
+        raise TrimlightApiError("Request timed out")
+
+    mock_api.get_backup.side_effect = get_backup
+
+    with pytest.raises(HomeAssistantError, match="could not read what Trimlight's cloud"):
+        await _create_backup(hass)
+
+
+@pytest.mark.parametrize("action", [_create_backup, _restore_backup])
+async def test_backup_and_restore_need_the_light_on(hass, mock_api, action):
+    """A controller that is off does not act on a command on its own."""
+    await _setup_integration(
+        hass, mock_api, coordinator_data=_off(),
+        entry_id="test_entry_backup_off", unique_id="test_client_id_backup_off",
+    )
+    mock_api.reset_mock()
+
+    with pytest.raises(ServiceValidationError, match="Turn the light on before"):
+        await action(hass)
+
+    assert mock_api.mock_calls == []
+
+
+_RESTORED = [
+    {**MOCK_DEVICE_DETAIL["effects"][1], "id": 1},
+    {**MOCK_DEVICE_DETAIL["effects"][0], "id": 2, "name": "OLD FAVOURITE"},
+]
+
+
+def _controller_takes_restores(mock_api, timeline=None, *, acts=True, answer=None):
+    """Have the mocked controller list the backup's effects once it is restored."""
+    inner = mock_api.get_device.side_effect
+    restored = {"done": False}
+
+    async def restore_backup(device_id, key):
+        if timeline is not None:
+            timeline.append(("restore", key))
+        if acts:
+            restored["done"] = True
+        if answer is not None:
+            raise answer
+
+    async def get_device(device_id):
+        if inner is not None:
+            detail = await inner(device_id)
+        else:
+            detail = mock_api.get_device.return_value
+        if restored["done"]:
+            return {**detail, "effects": _RESTORED}
+        return detail
+
+    mock_api.restore_backup.side_effect = restore_backup
+    mock_api.get_device.side_effect = get_device
+
+
+_RESTORE_LOOK = [("light", _RESTORE_SETTLE), ("poll", SHADOW_SETTLE)]
+
+
+async def test_restore_backup_restores_it_and_reads_the_list_again(
+    hass, mock_api, pauses, clock
+):
+    """The backup the cloud holds is restored, and the effects read again after.
+
+    What Home Assistant knew of the effects goes: the pattern it saved, and
+    the effect it showed, whose id may now be another effect's.
+    """
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_restore", unique_id="test_client_id_restore",
+    )
+    _cloud_keeps_backups(mock_api)
+    _note_commands(mock_api, pauses)
+    await _save_pattern(hass, **_GAME_DAY)
+    _controller_takes_restores(mock_api, pauses)
+    clock.now += _COMMAND_COOLDOWN + 1
+    pauses.clear()
+
+    await _restore_backup(hass)
+
+    assert pauses == [("restore", "key-1"), *_RESTORE_LOOK]
+    mock_api.restore_backup.assert_awaited_once_with(MOCK_DEVICE_ID, "key-1")
+    assert _effect_list(hass) == ["INDEPENDENCE DAY", "OLD FAVOURITE"]
+    entity = _entity(hass)
+    assert entity._own_patterns == {}
+    assert entity._color_effect_id is None
+    assert entity._unverified_restore is None
+    patterns = await _get_patterns(hass)
+    assert patterns["problem"] is None
+    assert [p["name"] for p in patterns["patterns"]] == [
+        "INDEPENDENCE DAY", "OLD FAVOURITE",
+    ]
+
+
+async def test_restore_without_a_backup_is_refused(hass, mock_api):
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_restore_none", unique_id="test_client_id_restore_none",
+    )
+    _cloud_keeps_backups(mock_api, held=None)
+
+    with pytest.raises(ServiceValidationError, match="holds no backup"):
+        await _restore_backup(hass)
+
+    mock_api.restore_backup.assert_not_awaited()
+
+
+async def test_restore_whose_backup_cannot_be_read_sends_nothing(hass, mock_api):
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_restore_unread", unique_id="test_client_id_restore_unread",
+    )
+    mock_api.get_backup.side_effect = TrimlightApiError("Request timed out")
+
+    with pytest.raises(HomeAssistantError, match="Could not read the backup"):
+        await _restore_backup(hass)
+
+    mock_api.restore_backup.assert_not_awaited()
+
+
+async def test_restore_refused_by_the_cloud_changes_nothing(
+    hass, mock_api, pauses, clock
+):
+    """A restore the cloud refuses reached no controller: what HA knew still stands."""
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_restore_refused",
+        unique_id="test_client_id_restore_refused",
+    )
+    _cloud_keeps_backups(mock_api)
+    _controller_takes_restores(
+        mock_api, pauses, acts=False,
+        answer=TrimlightApiError("API error 12999: Internal API error", code=12999),
+    )
+    pauses.clear()
+
+    with pytest.raises(HomeAssistantError, match=r"Failed to restore the backup .*12999"):
+        await _restore_backup(hass)
+
+    assert pauses == [("restore", "key-1")]
+    assert _entity(hass)._unverified_restore is None
+    assert (await _get_patterns(hass))["problem"] is None
+
+
+async def test_restore_that_could_not_be_read_afterwards_holds_back_saves(
+    hass, mock_api, pauses, clock
+):
+    """Every effect may have another id after a restore, so nothing is saved blind.
+
+    Not a pattern, nor a brightness or a colour, which are saved into an
+    effect by its id. A list the controller was asked for long enough after
+    the restore settles it.
+    """
+    coordinator = await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_restore_blind", unique_id="test_client_id_restore_blind",
+    )
+    _cloud_keeps_backups(mock_api)
+    _controller_takes_restores(mock_api, pauses)
+    mock_api.get_device.side_effect = TrimlightApiError("Request timed out")
+    pauses.clear()
+
+    with pytest.raises(HomeAssistantError, match="could not read the controller's effects"):
+        await _restore_backup(hass)
+
+    assert pauses == [
+        ("restore", "key-1"),
+        *_RESTORE_LOOK,
+        *([("light", _DELETE_CLEARANCE), ("poll", SHADOW_SETTLE)] * (_DELETE_LOOKS - 1)),
+    ]
+    not_known = "restored this controller's backup moments ago"
+    assert not_known in (await _get_patterns(hass))["problem"]
+    with pytest.raises(ServiceValidationError, match=not_known):
+        await _save_pattern(hass, **_GAME_DAY)
+    with pytest.raises(ServiceValidationError, match=not_known):
+        await _turn_on(hass, **{ATTR_BRIGHTNESS: 120})
+    with pytest.raises(ServiceValidationError, match=not_known):
+        await _set_overlays(hass, "NEW YEAR", snow=True)
+    mock_api.save_effect.assert_not_awaited()
+
+    mock_api.get_device.side_effect = None
+    await _poll(hass, coordinator, mock_api, switch_state=1, effects=_RESTORED)
+
+    assert (await _get_patterns(hass))["problem"] is None
+    assert _effect_list(hass) == ["INDEPENDENCE DAY", "OLD FAVOURITE"]
+
+
+async def test_restore_that_got_no_answer_says_it_may_not_have_been_carried_out(
+    hass, mock_api, pauses, clock
+):
+    """The list is read all the same, and the call says the restore is in doubt."""
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_restore_quiet", unique_id="test_client_id_restore_quiet",
+    )
+    _cloud_keeps_backups(mock_api)
+    _controller_takes_restores(
+        mock_api, pauses, acts=False, answer=TrimlightApiError("Request timed out")
+    )
+
+    with pytest.raises(HomeAssistantError, match="may not have been carried out"):
+        await _restore_backup(hass)
+
+    mock_api.restore_backup.assert_awaited_once()
+    assert (await _get_patterns(hass))["problem"] is None
+    assert _effect_list(hass) == ["NEW YEAR", "INDEPENDENCE DAY"]
+
+
+@pytest.mark.parametrize(
+    ("held", "expected"),
+    [
+        (
+            {"backupKey": "abc", "backupTime": "2026-12-19 18:30:05 EST"},
+            {
+                "backed_up": True,
+                "time": "2026-12-19T18:30:05-05:00",
+                "label": "2026-12-19 18:30:05 EST",
+            },
+        ),
+        # One the Trimlight app labelled some other way.
+        (
+            {"backupKey": "abc", "backupTime": "19/12/2026 6:30 PM"},
+            {"backed_up": True, "time": None, "label": "19/12/2026 6:30 PM"},
+        ),
+        ({"backupKey": "abc"}, {"backed_up": True, "time": None, "label": None}),
+        (None, {"backed_up": False, "time": None, "label": None}),
+        ({"backupKey": "", "backupTime": None}, {"backed_up": False, "time": None, "label": None}),
+    ],
+)
+async def test_get_backup_describes_the_backup_the_cloud_holds(
+    hass, mock_api, held, expected
+):
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_get_backup", unique_id="test_client_id_get_backup",
+    )
+    mock_api.get_backup.return_value = held
+
+    assert await _get_backup(hass) == expected
+    mock_api.get_backup.assert_awaited_once_with(MOCK_DEVICE_ID)
+
+
+async def test_get_backup_says_when_the_cloud_cannot_be_read(hass, mock_api):
+    await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_get_backup_err", unique_id="test_client_id_get_backup_err",
+    )
+    mock_api.get_backup.side_effect = TrimlightApiError("Request timed out")
+
+    with pytest.raises(HomeAssistantError, match="Could not read the backup"):
+        await _get_backup(hass)

@@ -36,8 +36,11 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .api import TrimlightApiError, TrimlightAuthError, mask_id
+from .backup import backup_label, backup_time, same_backup_time
 from .const import (
+    ATTR_LIGHTNING,
     ATTR_NAME,
+    ATTR_SNOW,
     COMBINED_EFFECT_ID,
     DOMAIN,
     EFFECT_CATEGORY_BUILTIN,
@@ -50,18 +53,24 @@ from .const import (
     SCHEDULE_REPETITION_TODAY,
     SCHEDULE_REPETITION_WEEKDAYS,
     SCHEDULE_REPETITION_WEEKEND,
+    SERVICE_CREATE_BACKUP,
     SERVICE_DELETE_PATTERN,
+    SERVICE_GET_BACKUP,
     SERVICE_GET_PATTERNS,
+    SERVICE_RESTORE_BACKUP,
     SERVICE_SAVE_PATTERN,
+    SERVICE_SET_OVERLAYS,
     SERVICE_SHOW_PATTERN,
     SWITCH_STATE_MANUAL,
     SWITCH_STATE_OFF,
     SWITCH_STATE_TIMER,
 )
 from .coordinator import TrimlightCoordinator
+from .overlay import overlays_on, read_overlays, with_overlays
 from .pattern import (
     DELETE_PATTERN_SCHEMA,
     SAVE_PATTERN_SCHEMA,
+    SET_OVERLAYS_SCHEMA,
     SHOW_PATTERN_SCHEMA,
     as_saved,
     build_pattern,
@@ -194,6 +203,29 @@ _DELETE_CLEARANCE = 5.0
 # gave one sixteen seconds.
 _DELETE_LOOKS = 3
 
+# How snow and lightning are set on a saved effect, which is what the
+# set_overlays action does, and how a backup is made and put back, which is
+# what create_backup and restore_backup do. None of them was measured. Each
+# changes what the controller keeps, not what the strip shows, so each goes
+# the way a delete does: on its own, to a controller that is on, five seconds
+# behind the command before it, with the poll kept away until it has been
+# looked for. Overlays are looked for in the controller's report, as a delete
+# is in its list, and a backup in what the cloud holds.
+#
+# A restore puts back the controller's whole list of effects, ids and all, so
+# nothing Home Assistant knew of them stands after it, and nothing is saved on
+# the controller until its list has been read again (see
+# ``_unverified_restore``). It is given longer than a delete before the first
+# look, since it changes everything at once rather than one effect.
+#
+# Seconds from a backup to each look at what the cloud holds, and how many
+# looks.
+_BACKUP_SETTLE = 3.0
+_BACKUP_LOOKS = 4
+# Seconds from a restore to the first look at the controller's list. Looks
+# after that are ``_DELETE_CLEARANCE`` apart, ``_DELETE_LOOKS`` in all.
+_RESTORE_SETTLE = 10.0
+
 # Maximum pixel entries in a custom effect (API docs: index range [0, 29]).
 _MAX_PIXEL_ENTRIES = 30
 
@@ -247,6 +279,28 @@ def _fit_for_a_new_effect(name: str) -> bool:
         return False
 
 
+def _backup_key(held: dict[str, Any] | None) -> Any:
+    """Return the key of the backup the cloud holds, or None if it holds none.
+
+    The API documents it as a string; a number is taken as well, and handed
+    back to the restore as it came.
+    """
+    key = (held or {}).get("backupKey")
+    if isinstance(key, bool) or not isinstance(key, (str, int)) or key == "":
+        return None
+    return key
+
+
+def _backup_label_of(held: dict[str, Any] | None) -> Any:
+    """Return the time a backup the cloud holds is labelled with, as it came."""
+    return (held or {}).get("backupTime")
+
+
+def _backup_marks(held: dict[str, Any] | None) -> tuple[Any, Any]:
+    """Return what tells one backup from another: its key and its label."""
+    return _backup_key(held), _backup_label_of(held)
+
+
 def _hs_to_api_color(hs: tuple[float, float]) -> int:
     """Convert HA hs_color (hue 0-360, sat 0-100) to API decimal RGB integer."""
     h, s = hs
@@ -283,6 +337,14 @@ class _OwnPattern(NamedTuple):
 
 class _SentDelete(NamedTuple):
     """A delete Home Assistant sent and could not see carried out."""
+
+    name: str
+    effect_id: Any
+    sent_at: float  # time.monotonic()
+
+
+class _SentOverlays(NamedTuple):
+    """Overlays Home Assistant sent and could not see carried out."""
 
     name: str
     effect_id: Any
@@ -679,6 +741,21 @@ async def async_setup_entry(
         "async_get_patterns",
         supports_response=SupportsResponse.ONLY,
     )
+    platform.async_register_entity_service(
+        SERVICE_SET_OVERLAYS, SET_OVERLAYS_SCHEMA, "async_set_overlays"
+    )
+    platform.async_register_entity_service(
+        SERVICE_CREATE_BACKUP, {}, "async_create_backup"
+    )
+    platform.async_register_entity_service(
+        SERVICE_RESTORE_BACKUP, {}, "async_restore_backup"
+    )
+    platform.async_register_entity_service(
+        SERVICE_GET_BACKUP,
+        {},
+        "async_get_backup",
+        supports_response=SupportsResponse.ONLY,
+    )
 
     def _add_new_devices() -> None:
         new_ids = set(coordinator.data or {}) - known_ids
@@ -757,6 +834,14 @@ class TrimlightLight(
         # there is no telling what the controller keeps, or under which ids,
         # and nothing saved on it is changed.
         self._unverified_delete: _SentDelete | None = None
+        # Overlays HA sent without then managing to read the controller's
+        # report, or None. Until one asked for after them arrives, the list
+        # of overlays HA has may predate them, and sending it back with one
+        # more change would undo them.
+        self._unverified_overlays: _SentOverlays | None = None
+        # time.monotonic() of a restore HA sent, until the controller's list
+        # has been read after it, or None. See ``_RESTORE_SETTLE``.
+        self._unverified_restore: float | None = None
         # The effects list as of the last coordinator update, to tell a list
         # that has just arrived from one delivered again unchanged (a failed
         # refresh notifies the entity with the data it already had).
@@ -1020,6 +1105,20 @@ class TrimlightLight(
                     self._log_id,
                     sent.name,
                 )
+        # The same goes for overlays that could not be read back, and for a
+        # restore, which is given longer to be carried out.
+        overlays = self._unverified_overlays
+        if overlays is not None and (
+            (_is_number(asked_at) and asked_at - overlays.sent_at >= _DELETE_CLEARANCE)
+            or fetched_at - overlays.sent_at > _COMMAND_COOLDOWN
+        ):
+            self._unverified_overlays = None
+        restored = self._unverified_restore
+        if restored is not None and (
+            (_is_number(asked_at) and asked_at - restored >= _RESTORE_SETTLE)
+            or fetched_at - restored > _COMMAND_COOLDOWN
+        ):
+            self._unverified_restore = None
 
     @staticmethod
     def _lists(effects: list[dict[str, Any]], effect_id: Any, name: str) -> bool:
@@ -1074,7 +1173,8 @@ class TrimlightLight(
         have changed since it was last read: a second effect with the name
         of one already there is one of the things that stops Trimlight's
         cloud reading the controller at all (API error 12006). Nor after a
-        delete whose outcome is still to be seen (``_unverified_delete``).
+        delete whose outcome is still to be seen, or a restore (see
+        ``_ids_in_doubt``).
         """
         data = self._data
         if not isinstance(data.get("effects"), list):
@@ -1082,7 +1182,7 @@ class TrimlightLight(
                 "Home Assistant has not been able to read the effects saved"
                 " on this controller."
             )
-        in_doubt = self._delete_in_doubt()
+        in_doubt = self._ids_in_doubt()
         if in_doubt is not None:
             return in_doubt
         if data.get("_detail_stale") or data.get("_effects_carried"):
@@ -1093,13 +1193,22 @@ class TrimlightLight(
             )
         return None
 
-    def _delete_in_doubt(self) -> str | None:
-        """Say so while a delete was sent whose outcome is still to be seen.
+    def _ids_in_doubt(self) -> str | None:
+        """Say so while there is no telling which effect has which id.
 
-        See ``_unverified_delete``. Until the controller's list has been
-        read, nothing is saved on it: not a pattern, and not a brightness or
-        a colour either, which are saved into an effect by its id.
+        After a delete whose outcome is still to be seen
+        (``_unverified_delete``), and after a restore, which can give every
+        effect another id (``_unverified_restore``). Until the controller's
+        list has been read, nothing is saved on it: not a pattern, and not a
+        brightness or a colour either, which are saved into an effect by its
+        id.
         """
+        if self._unverified_restore is not None:
+            return (
+                "Home Assistant restored this controller's backup moments ago"
+                " and has not read its effects since, so it cannot tell what"
+                " is saved on it now."
+            )
         sent = self._unverified_delete
         if sent is None:
             return None
@@ -1113,12 +1222,14 @@ class TrimlightLight(
         """Return the saved effects the controller itself uses, and what for.
 
         By effect id: the effects its daily timers and calendar events show,
-        the ones in its rotation of patterns, and the ones a lightning or
-        snow overlay is set on. The Trimlight app refuses to delete a pattern
-        a timer or the rotation uses ("pattern is being used"), and what a
-        controller does with a timer whose effect is gone is not known, so
-        Home Assistant leaves those alone as well. An entry that is switched
-        off still names its effect, and counts.
+        and the ones in its rotation of patterns. The Trimlight app refuses
+        to delete a pattern a timer or the rotation uses ("pattern is being
+        used"), and what a controller does with a timer whose effect is gone
+        is not known, so Home Assistant leaves those alone as well. An entry
+        that is switched off still names its effect, and counts. Effects with
+        snow or lightning played over them are kept from a delete as well,
+        but apart (see ``_effects_with_overlays``): those can be set from
+        Home Assistant.
         """
         data = self._data
         used: dict[Any, str] = {}
@@ -1139,11 +1250,45 @@ class TrimlightLight(
         rotation = combined.get("effectIds") if isinstance(combined, dict) else None
         for effect_id in rotation if isinstance(rotation, list) else ():
             note(effect_id, "the rotation of patterns")
-        overlays = data.get("overlayEffects")
-        for overlay in overlays if isinstance(overlays, list) else ():
-            if isinstance(overlay, dict):
-                note(overlay.get("targetEffect"), "a lightning or snow overlay")
         return used
+
+    def _effects_with_overlays(self) -> set[Any]:
+        """Return the ids of the effects that snow or lightning plays over.
+
+        From every entry of the list that names an effect, so that one Home
+        Assistant cannot read whole still keeps its effect from a delete. An
+        overlay left on an id that the controller then gives out again would
+        play over whichever effect is saved under it next.
+        """
+        overlays = self._data.get("overlayEffects")
+        return {
+            overlay.get("targetEffect")
+            for overlay in (overlays if isinstance(overlays, list) else ())
+            if isinstance(overlay, dict)
+        }
+
+    def _overlays_problem(self) -> str | None:
+        """Say why snow and lightning cannot be set on this controller now, if so.
+
+        The controller keeps one list of them, which the API only takes
+        whole, so it is changed only when Home Assistant has all of it: not
+        on a controller that does not report it, and not while overlays sent
+        moments ago have yet to show in a report (``_unverified_overlays``).
+        """
+        if read_overlays(self._data) is None:
+            return (
+                "This controller does not report the snow and lightning it"
+                " plays, so they cannot be set from Home Assistant without"
+                " changing those of its other effects."
+            )
+        sent = self._unverified_overlays
+        if sent is not None:
+            return (
+                "Home Assistant sent this controller snow or lightning for"
+                f" '{sent.name}' and has not been able to read them back since."
+                " Try again in a minute."
+            )
+        return None
 
     def _slot_for(self, name: str, pattern: dict[str, Any]) -> Any:
         """Return the id to save a pattern under: an effect's, or -1 for a new one.
@@ -1710,8 +1855,9 @@ class TrimlightLight(
         Raises ServiceValidationError when there is no such effect, or when
         deleting it is not known to be safe: while the light is off, while
         the controller's list of effects cannot be relied on, while one of
-        the controller's timers, its rotation or an overlay uses the effect,
-        or while it is what the strip is showing. Raises HomeAssistantError
+        the controller's timers or its rotation uses the effect, while snow
+        or lightning plays over it, or while it is what the strip is
+        showing. Raises HomeAssistantError
         when the cloud refuses the delete, when the controller still lists
         the effect afterwards, or when its list could not be read to tell.
         """
@@ -1849,6 +1995,11 @@ class TrimlightLight(
                 " it out of there in the Trimlight app before deleting"
                 " it."
             )
+        if effect_id in self._effects_with_overlays():
+            raise ServiceValidationError(
+                f"'{name}' has snow or lightning played over it on the"
+                " controller. Turn those off first, then delete it."
+            )
         if self._active_effect_name == name:
             # What a controller does when the effect it is showing is
             # deleted was never measured: the lab moved the strip on to
@@ -1882,7 +2033,13 @@ class TrimlightLight(
         effects = self._data.get("effects")
         return effects if isinstance(effects, list) else []
 
-    async def _see_listed(self, name: str, effect_id: Any) -> Any:
+    async def _see_listed(
+        self,
+        name: str,
+        effect_id: Any,
+        check: Callable[[str], Any] | None = None,
+        doing: str = "deleting it",
+    ) -> Any:
         """Read the controller's list until it has a pattern HA saved; return its id.
 
         For the delete of a pattern saved moments ago, which Home Assistant
@@ -1893,6 +2050,11 @@ class TrimlightLight(
         controller stores anything, and the list lags a save that was
         stored. So the list is read first, a few times if need be, until it
         has the effect under the id and the name it is to be deleted by.
+
+        The same goes for snow and lightning, which are set on an effect by
+        its id: ``check`` is then what looks at the effect again, in place of
+        ``_effect_to_delete``, and ``doing`` what the message says to try
+        again.
 
         Raises ServiceValidationError when it does not come to have it, or
         when what it then says rules the delete out.
@@ -1908,12 +2070,12 @@ class TrimlightLight(
             raise ServiceValidationError(
                 f"Home Assistant saved '{name}' moments ago, and the"
                 " controller's list of effects does not show it under that"
-                " name, so the controller may not have stored it. Try"
-                " deleting it again in a minute."
+                f" name, so the controller may not have stored it. Try"
+                f" {doing} again in a minute."
             )
         # The list that has it is news like any other: of a timer that now
         # uses the effect, say.
-        effect_id = self._effect_to_delete(name)
+        effect_id = (check or self._effect_to_delete)(name)
         self.coordinator.leave_alone(self._device_id, _QUIET_LIMIT)
         return effect_id
 
@@ -1934,27 +2096,36 @@ class TrimlightLight(
     async def _read_effects(self, asked_since: float) -> list[dict[str, Any]] | None:
         """Have the controller report now, and return the effects it lists.
 
+        None when no report asked for after ``asked_since`` came of it (see
+        ``_read_report``).
+        """
+        data = await self._read_report(asked_since)
+        return None if data is None else data["effects"]
+
+    async def _read_report(self, asked_since: float) -> dict[str, Any] | None:
+        """Have the controller report now, and return what it reports.
+
         None when no report asked for after ``asked_since`` came of it: the
         cloud could not be reached or did not take the request, the poll is
         being kept away for the sake of another light that is coming on, or
-        the controller is offline.
+        the controller is offline. A report without its list of effects, or
+        with one carried over from before, counts as none.
 
         The report is a poll like the scheduled ones, of every controller of
         the account, and reaches every light the same way.
         """
         await self.coordinator.async_refresh()
         data = self._data
-        effects = data.get("effects")
         asked_at = data.get("_asked_at")
         if (
-            not isinstance(effects, list)
+            not isinstance(data.get("effects"), list)
             or data.get("_detail_stale")
             or data.get("_effects_carried")
             or not _is_number(asked_at)
             or asked_at < asked_since
         ):
             return None
-        return effects
+        return data
 
     async def async_get_patterns(self) -> ServiceResponse:
         """Describe the effects saved on the controller.
@@ -1963,13 +2134,15 @@ class TrimlightLight(
         changes nothing. Each effect comes in the fields ``save_pattern``
         would take for it (see ``pattern.describe_effect``), so that the
         designer card can show it and save it again changed, with whether
-        something on the controller uses it, which is when it cannot be
-        deleted.
+        a timer or the rotation on the controller uses it, and whether snow
+        or lightning plays over it: either keeps it from being deleted.
 
         Read from what the last poll brought, with Home Assistant's own
         saves and deletes since laid over it. Nothing is asked of the cloud.
         """
         in_use = self._effects_in_use()
+        # A controller that does not report its overlays has none to show.
+        overlays = read_overlays(self._data) or []
         patterns: list[dict[str, Any]] = []
         for effect in self._effects:
             effect_id = effect.get("id")
@@ -1982,6 +2155,9 @@ class TrimlightLight(
                 # A brightness HA has set since the list was fetched.
                 described[ATTR_BRIGHTNESS] = own.brightness
             described["in_use"] = effect_id in in_use
+            described[ATTR_SNOW], described[ATTR_LIGHTNING] = overlays_on(
+                overlays, effect_id
+            )
             patterns.append(described)
         return {
             "patterns": patterns,
@@ -1992,7 +2168,408 @@ class TrimlightLight(
             "reserved_names": [HA_COLOR_EFFECT_NAME],
             # Why nothing can be saved or deleted right now, or None.
             "problem": self._effects_problem(),
+            # Why snow and lightning cannot be set right now, or None.
+            "overlays_problem": self._overlays_problem(),
             "on_timer": self._on_its_timer(),
+        }
+
+    async def async_set_overlays(self, name: str, **kwargs: Any) -> None:
+        """Set the snow and lightning the controller plays over a saved effect.
+
+        The ``trimlight_edge.set_overlays`` action. ``snow`` and ``lightning``
+        each turn theirs on or off, and one that is left out stays as the
+        controller has it. Whenever the controller shows the effect, whether
+        Home Assistant, its timer or the Trimlight app has it shown, what is
+        on plays over it.
+
+        The controller keeps one list of overlays for all its effects, which
+        the API only takes whole, so the list goes back with the overlays of
+        every other effect as the controller last reported them (see
+        ``overlay.with_overlays``). It is sent the way a delete is, and for
+        the same reasons (see the notes on ``_DELETE_CLEARANCE``): on its own,
+        to a light that is on, and then looked for in the controller's report
+        until it shows there, which takes some ten seconds. An effect that
+        already has what is asked for is sent nothing. A pattern saved
+        moments ago is first looked for in the controller's list, as for a
+        delete (see ``_see_listed``): the list goes to the controller by the
+        effect's id.
+
+        Raises ServiceValidationError when neither overlay is named, when
+        there is no such effect, or when the overlays cannot be set safely:
+        while the light is off, or while the controller's list of effects or
+        of overlays cannot be relied on (see ``_overlays_problem``). Raises
+        HomeAssistantError when the cloud refuses them, when the controller's
+        report does not show them afterwards, or when it could not be read to
+        tell.
+        """
+        snow: bool | None = kwargs.get(ATTR_SNOW)
+        lightning: bool | None = kwargs.get(ATTR_LIGHTNING)
+        if snow is None and lightning is None:
+            raise ServiceValidationError(
+                f"Say whether '{ATTR_SNOW}', '{ATTR_LIGHTNING}' or both are to"
+                f" be on or off for '{name}'."
+            )
+        async with self._command_lock:
+            planned = self._overlays_to_send(name, snow, lightning)
+            if planned is None:
+                return
+            effect_id, overlays, shown = planned
+
+            # Nothing asks the controller to report between the overlays and
+            # the first look at its report, as for a delete.
+            self.coordinator.leave_alone(self._device_id, _QUIET_LIMIT)
+            # None until a report asked for since they were sent has been read.
+            seen: bool | None = None
+            sent_at: float | None = None
+            unanswered: TrimlightApiError | None = None
+            try:
+                await self._wait_until_ready()
+                await self._wait_clear_of_commands()
+                if not self._lists(self._polled_effects(), effect_id, name):
+                    # Known from Home Assistant's own save alone.
+                    await self._see_listed(
+                        name,
+                        effect_id,
+                        self._effect_for_overlays,
+                        "setting its snow and lightning",
+                    )
+                    # The list just read brought the controller's overlays
+                    # as of now, too.
+                    planned = self._overlays_to_send(name, snow, lightning)
+                    if planned is None:
+                        return
+                    effect_id, overlays, shown = planned
+                await self._wait_out_a_poll()
+                sent_at = time.monotonic()
+                try:
+                    await self.coordinator.api.set_overlays(
+                        self._device_id, overlays
+                    )
+                except TrimlightApiError as err:
+                    if err.code is not None:
+                        # The cloud refused them, and sent the controller
+                        # nothing: there is nothing to look for.
+                        sent_at = None
+                        raise HomeAssistantError(
+                            f"Failed to set the snow and lightning of '{name}'"
+                            f" on {self.entity_id}: {err}"
+                        ) from err
+                    unanswered = err
+                self._ready_at = time.monotonic() + _DELETE_CLEARANCE
+                for _ in range(_DELETE_LOOKS):
+                    await _pause(_DELETE_CLEARANCE)
+                    self.coordinator.leave_alone(self._device_id, 0.0)
+                    data = await self._read_report(sent_at)
+                    reported = None if data is None else read_overlays(data)
+                    if reported is None:
+                        continue
+                    seen = overlays_on(reported, effect_id) == shown
+                    if seen:
+                        break
+            finally:
+                self.coordinator.leave_alone(self._device_id, 0.0)
+                if sent_at is not None and seen is None:
+                    # Not known to have taken, nor not to have. Until a report
+                    # says, the list HA has is not sent back changed.
+                    self._unverified_overlays = _SentOverlays(
+                        name, effect_id, sent_at
+                    )
+
+            problem: str | None = None
+            if seen is None:
+                problem = (
+                    f"Sent the snow and lightning for '{name}' to"
+                    f" {self.entity_id}, but could not read the controller's"
+                    " report afterwards to see them carried out"
+                    + (f" ({unanswered})" if unanswered is not None else "")
+                    + ". Home Assistant looks again with its next updates."
+                )
+            elif not seen and unanswered is not None:
+                problem = (
+                    f"Failed to set the snow and lightning of '{name}' on"
+                    f" {self.entity_id}: {unanswered}"
+                )
+            elif not seen:
+                problem = (
+                    f"The controller does not show the snow and lightning"
+                    f" sent for '{name}', so it did not act on them. Check"
+                    " that the lights are on, and try again."
+                )
+            # The looks were polls like any other (see async_delete_pattern).
+            if not self._in_cooldown():
+                self._sync_from_data()
+            self.async_write_ha_state()
+            if problem is not None:
+                raise HomeAssistantError(problem) from unanswered
+
+    def _overlays_to_send(
+        self, name: str, snow: bool | None, lightning: bool | None
+    ) -> tuple[int, list[dict[str, int]], tuple[bool, bool]] | None:
+        """Return what to send for an effect to get the overlays asked for.
+
+        The effect's id, the controller's whole list of overlays as it is to
+        be, and whether snow and lightning are then to play over the effect.
+        None when they already are as asked. Raises ServiceValidationError
+        when they cannot be set safely (see ``async_set_overlays``).
+        """
+        effect_id = self._effect_for_overlays(name)
+        # Read whole: _effect_for_overlays has made sure it can be.
+        overlays = read_overlays(self._data) or []
+        now = overlays_on(overlays, effect_id)
+        shown = (
+            now[0] if snow is None else snow,
+            now[1] if lightning is None else lightning,
+        )
+        if shown == now:
+            return None
+        return effect_id, with_overlays(overlays, effect_id, *shown), shown
+
+    def _effect_for_overlays(self, name: str) -> int:
+        """Return the id of the effect a set_overlays call names, if it is safe.
+
+        Raises ServiceValidationError when there is no such effect, or when
+        its overlays cannot be set safely (see ``async_set_overlays``).
+        """
+        effect = self._effect_by_name(name)
+        effect_id = None if effect is None else effect.get("id")
+        if not isinstance(effect_id, int) or isinstance(effect_id, bool):
+            raise ServiceValidationError(
+                f"Effect '{name}' not found on device {self._log_id}"
+            )
+        problem = self._effects_problem()
+        if problem is not None:
+            raise ServiceValidationError(
+                f"{problem} Try setting the snow and lightning of '{name}'"
+                " again in a minute."
+            )
+        problem = self._overlays_problem()
+        if problem is not None:
+            raise ServiceValidationError(problem)
+        if not self._attr_is_on:
+            raise ServiceValidationError(
+                f"Turn the light on before setting the snow and lightning of"
+                f" '{name}': a controller that is off does not act on them."
+            )
+        return effect_id
+
+    async def async_create_backup(self) -> None:
+        """Have Trimlight's cloud back this controller up, and see that it holds it.
+
+        The ``trimlight_edge.create_backup`` action. The cloud holds one
+        backup of each controller (its API answers with one), so this one
+        takes the place of the one before it. It is labelled with
+        the time it is made (see ``backup.backup_label``), and the call
+        returns once the cloud holds a backup with that label, or one that
+        is not the backup it held before, which takes a few seconds: it may
+        write the time its own way.
+
+        Sent the way a delete is (see the notes on ``_BACKUP_SETTLE``), in
+        case the cloud asks the controller for what it holds. A backup that
+        got no answer is looked for all the same.
+
+        Raises ServiceValidationError while the light is off, and
+        HomeAssistantError when the backup the cloud holds cannot be read
+        beforehand, when the cloud refuses the new one, or when it does not
+        then hold it.
+        """
+        async with self._command_lock:
+            if not self._attr_is_on:
+                raise ServiceValidationError(
+                    f"Turn the light on before backing up {self.entity_id}: a"
+                    " controller that is off does not act on a command on its"
+                    " own."
+                )
+            try:
+                before = await self.coordinator.api.get_backup(self._device_id)
+            except TrimlightApiError as err:
+                # Nothing is sent that could not be told apart from it.
+                raise HomeAssistantError(
+                    f"Could not read the backup of {self.entity_id} before"
+                    f" making a new one: {err}"
+                ) from err
+            label = backup_label(dt_util.now())
+            self.coordinator.leave_alone(self._device_id, _QUIET_LIMIT)
+            unanswered: TrimlightApiError | None = None
+            unread: TrimlightApiError | None = None
+            held: dict[str, Any] | None = None
+            try:
+                await self._wait_until_ready()
+                await self._wait_clear_of_commands()
+                await self._wait_out_a_poll()
+                try:
+                    await self.coordinator.api.create_backup(self._device_id, label)
+                except TrimlightApiError as err:
+                    if err.code is not None:
+                        raise HomeAssistantError(
+                            f"Failed to back up {self.entity_id}: {err}"
+                        ) from err
+                    # No answer: whether the cloud made it, what it holds says.
+                    unanswered = err
+                self._ready_at = time.monotonic() + _DELETE_CLEARANCE
+                for _ in range(_BACKUP_LOOKS):
+                    await _pause(_BACKUP_SETTLE)
+                    try:
+                        held = await self.coordinator.api.get_backup(self._device_id)
+                    except TrimlightApiError as err:
+                        unread = err
+                        continue
+                    if _backup_key(held) is not None and (
+                        same_backup_time(_backup_label_of(held), label)
+                        or _backup_marks(held) != _backup_marks(before)
+                    ):
+                        return
+            finally:
+                self.coordinator.leave_alone(self._device_id, 0.0)
+        if held is None and unread is not None:
+            raise HomeAssistantError(
+                f"Sent the backup of {self.entity_id}, but could not read what"
+                f" Trimlight's cloud holds afterwards to see it made: {unread}"
+            ) from unread
+        if unanswered is not None:
+            raise HomeAssistantError(
+                f"Failed to back up {self.entity_id}: {unanswered}"
+            ) from unanswered
+        raise HomeAssistantError(
+            f"Trimlight's cloud answered the backup of {self.entity_id} with"
+            " success, but does not hold it. Try again in a minute."
+        )
+
+    async def async_restore_backup(self) -> None:
+        """Put this controller back the way Trimlight's cloud has it backed up.
+
+        The ``trimlight_edge.restore_backup`` action, for the backup the
+        cloud holds (see ``async_create_backup``), whoever made it. What the
+        backup has takes the place of what the controller holds now, so an
+        effect saved since the backup was made can be gone.
+
+        Sent once, on its own, to a light that is on (see the notes on
+        ``_RESTORE_SETTLE``). The ids of the controller's effects can all
+        change with it, so from then on nothing Home Assistant kept about
+        them stands: the patterns it has just saved, the names it is unsure
+        of, the id of the colour picker's effect. Until the controller's list
+        has been read again, nothing is saved on it. The list is read
+        ``_RESTORE_SETTLE`` seconds after the restore, and again if need be,
+        and the call returns once it has been, which takes ten to twenty
+        seconds. What the controller then holds is the backup's to say: the
+        cloud does not tell what a backup has in it, so Home Assistant has
+        nothing to hold the list against.
+
+        Raises ServiceValidationError while the light is off and when the
+        cloud holds no backup, and HomeAssistantError when the backup cannot
+        be read, when the cloud refuses the restore or does not answer it, or
+        when the controller's list cannot be read afterwards.
+        """
+        async with self._command_lock:
+            if not self._attr_is_on:
+                raise ServiceValidationError(
+                    f"Turn the light on before restoring {self.entity_id}: a"
+                    " controller that is off does not act on a command on its"
+                    " own."
+                )
+            try:
+                held = await self.coordinator.api.get_backup(self._device_id)
+            except TrimlightApiError as err:
+                raise HomeAssistantError(
+                    f"Could not read the backup of {self.entity_id}: {err}"
+                ) from err
+            key = _backup_key(held)
+            if key is None:
+                raise ServiceValidationError(
+                    f"Trimlight's cloud holds no backup of {self.entity_id} to"
+                    " restore."
+                )
+            self.coordinator.leave_alone(self._device_id, _QUIET_LIMIT)
+            read = False
+            unanswered: TrimlightApiError | None = None
+            try:
+                await self._wait_until_ready()
+                await self._wait_clear_of_commands()
+                await self._wait_out_a_poll()
+                sent_at = time.monotonic()
+                try:
+                    await self.coordinator.api.restore_backup(self._device_id, key)
+                except TrimlightApiError as err:
+                    if err.code is not None:
+                        # Refused, so nothing reached the controller.
+                        raise HomeAssistantError(
+                            f"Failed to restore the backup of"
+                            f" {self.entity_id}: {err}"
+                        ) from err
+                    unanswered = err
+                self._forget_saved_effects(sent_at)
+                self._ready_at = time.monotonic() + _DELETE_CLEARANCE
+                for look in range(_DELETE_LOOKS):
+                    await _pause(_RESTORE_SETTLE if look == 0 else _DELETE_CLEARANCE)
+                    self.coordinator.leave_alone(self._device_id, 0.0)
+                    if await self._read_report(sent_at + _RESTORE_SETTLE) is not None:
+                        read = True
+                        break
+            finally:
+                self.coordinator.leave_alone(self._device_id, 0.0)
+            if not self._in_cooldown():
+                self._sync_from_data()
+            self.async_write_ha_state()
+            if not read:
+                raise HomeAssistantError(
+                    f"Sent the restore to {self.entity_id}, but could not read"
+                    " the controller's effects afterwards"
+                    + (f" ({unanswered})" if unanswered is not None else "")
+                    + ". Home Assistant reads them again with its next updates;"
+                    " until then, nothing can be saved on the controller from"
+                    " here."
+                ) from unanswered
+            if unanswered is not None:
+                raise HomeAssistantError(
+                    f"Trimlight's cloud did not answer the restore of"
+                    f" {self.entity_id} ({unanswered}), so it may not have been"
+                    " carried out. Check the patterns on the controller before"
+                    " restoring again."
+                ) from unanswered
+
+    def _forget_saved_effects(self, restored_at: float) -> None:
+        """Drop what Home Assistant kept about the controller's effects.
+
+        After a restore, which gives the controller another list of effects,
+        ids and all. What the strip shows is then for its next report to
+        say, so the light's own record of it goes too, and so does the
+        optimistic state of the last command.
+        """
+        self._unverified_restore = restored_at
+        self._own_patterns.clear()
+        self._own_saves.clear()
+        self._names_in_doubt.clear()
+        self._unverified_delete = None
+        self._unverified_overlays = None
+        self._color_effect_id = None
+        self._active_effect_name = None
+        self._remembered_effect_name = None
+        self._reactivation_owed_since = None
+        self._unconfirmed = None
+        self._last_command_time = None
+
+    async def async_get_backup(self) -> ServiceResponse:
+        """Describe the backup Trimlight's cloud holds for this controller.
+
+        The ``trimlight_edge.get_backup`` action, which answers with data and
+        changes nothing. Unlike ``get_patterns``, it asks the cloud. The time
+        comes as Home Assistant reads it from the backup's label (see
+        ``backup.backup_time``), and the label as it is, for one that was
+        written some other way.
+        """
+        try:
+            held = await self.coordinator.api.get_backup(self._device_id)
+        except TrimlightApiError as err:
+            raise HomeAssistantError(
+                f"Could not read the backup of {self.entity_id}: {err}"
+            ) from err
+        if _backup_key(held) is None:
+            return {"backed_up": False, "time": None, "label": None}
+        label = _backup_label_of(held)
+        made = backup_time(label)
+        return {
+            "backed_up": True,
+            "time": None if made is None else made.isoformat(),
+            "label": label if isinstance(label, str) and label else None,
         }
 
     async def _async_turn_on(
@@ -2054,9 +2631,9 @@ class TrimlightLight(
                 self._slot_for(saving.name, saving.pattern)
             elif brightness is not None or hs_color is not None:
                 # A brightness and a colour are saved into an effect, by its
-                # id, and after a delete that could not be checked there is
-                # no telling whose an id is (see ``_unverified_delete``).
-                in_doubt = self._delete_in_doubt()
+                # id, and after a delete that could not be checked, or a
+                # restore, there is no telling whose an id is.
+                in_doubt = self._ids_in_doubt()
                 if in_doubt is not None:
                     raise ServiceValidationError(
                         f"{in_doubt} Try again in a minute."

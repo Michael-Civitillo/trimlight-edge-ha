@@ -47,6 +47,14 @@ Use the [bug report template](.github/ISSUE_TEMPLATE/bug_report.yml). Include:
 
 Use the [feature request template](.github/ISSUE_TEMPLATE/feature_request.yml).
 
+## Sharing a Pattern
+
+The easiest way is from the card: open the pattern, tap **Share**, then **Add it to the gallery**. GitHub opens the [share a pattern form](.github/ISSUE_TEMPLATE/share_pattern.yml) with the pattern code filled in. A check runs on the issue and comments to say whether the pattern can go in, or what to fix.
+
+Gallery patterns live in [`patterns/`](patterns/README.md), one JSON file each. `index.json`, `README.md` and `previews/` are made from those files by `python scripts/gallery.py build`, and the tests fail if they're out of date.
+
+**For maintainers:** when a shared pattern's check has passed, label its issue `add-to-gallery`. The gallery workflow commits the pattern to `main` and closes the issue. If it can't, it says why in its comment and takes the label off.
+
 ## Code Style
 
 - Follow existing patterns in the codebase

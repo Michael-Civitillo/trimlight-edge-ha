@@ -1,0 +1,66 @@
+name: Share a pattern
+description: Add a pattern you made in the pattern designer card to the community gallery.
+title: "Pattern: "
+labels: ["pattern"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for sharing! 🎨 The easy way to fill this in: open your pattern in the
+        **Trimlight Pattern Designer** card, tap **Share**, then **Add it to the gallery**.
+        The code below is then filled in for you.
+
+        A check runs on the code as soon as you submit, and comments on whether the
+        pattern can go in. Once a maintainer adds it, everyone can open it from
+        **Browse the gallery** in their card.
+
+  - type: textarea
+    id: code
+    attributes:
+      label: Pattern code
+      description: The code from the card's **Share** panel. It starts with `{"trimlight":1`.
+      placeholder: '{"trimlight":1,"name":"CANDY CANE","colors":["#FF0000","#FFFFFF"],"counts":[4,4],"mode":1,"speed":90}'
+    validations:
+      required: true
+
+  - type: dropdown
+    id: occasion
+    attributes:
+      label: Occasion
+      description: Where the pattern goes in the gallery.
+      options:
+        - Christmas
+        - Winter
+        - New Year
+        - Lunar New Year
+        - Valentine's Day
+        - St. Patrick's Day
+        - Easter
+        - Pride
+        - Canada Day
+        - Independence Day
+        - Halloween
+        - Diwali
+        - Thanksgiving
+        - Hanukkah
+        - Sports
+        - Birthday
+        - Everyday
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: description
+    attributes:
+      label: Description
+      description: One line about it, if you like. What it looks like, or where it works well.
+      placeholder: Red and white stripes that chase along the roofline.
+
+  - type: checkboxes
+    id: sharing
+    attributes:
+      label: Sharing
+      options:
+        - label: I made this pattern, and anyone may use it.
+          required: true

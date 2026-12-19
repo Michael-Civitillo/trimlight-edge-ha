@@ -26,14 +26,19 @@ from custom_components.trimlight_edge.const import (
     PATTERN_MAX_PIXEL_LEN,
     PATTERN_MAX_SAVED,
     PATTERN_NAME_MAX_LENGTH,
+    SERVICE_CREATE_BACKUP,
     SERVICE_DELETE_PATTERN,
+    SERVICE_GET_BACKUP,
     SERVICE_GET_PATTERNS,
+    SERVICE_RESTORE_BACKUP,
     SERVICE_SAVE_PATTERN,
+    SERVICE_SET_OVERLAYS,
     SERVICE_SHOW_PATTERN,
 )
 from custom_components.trimlight_edge.pattern import (
     DELETE_PATTERN_SCHEMA,
     SAVE_PATTERN_SCHEMA,
+    SET_OVERLAYS_SCHEMA,
     SHOW_PATTERN_SCHEMA,
     as_saved,
     build_pattern,
@@ -48,6 +53,7 @@ _INTEGRATION = Path(__file__).parent.parent / "custom_components" / "trimlight_e
 _SCHEMA = cv.make_entity_service_schema(SHOW_PATTERN_SCHEMA)
 _SAVE_SCHEMA = cv.make_entity_service_schema(SAVE_PATTERN_SCHEMA)
 _DELETE_SCHEMA = cv.make_entity_service_schema(DELETE_PATTERN_SCHEMA)
+_OVERLAYS_SCHEMA = cv.make_entity_service_schema(SET_OVERLAYS_SCHEMA)
 
 # Each action, and the fields its schema takes.
 _ACTIONS = {
@@ -55,6 +61,10 @@ _ACTIONS = {
     SERVICE_SAVE_PATTERN: SAVE_PATTERN_SCHEMA,
     SERVICE_DELETE_PATTERN: DELETE_PATTERN_SCHEMA,
     SERVICE_GET_PATTERNS: {},
+    SERVICE_SET_OVERLAYS: SET_OVERLAYS_SCHEMA,
+    SERVICE_CREATE_BACKUP: {},
+    SERVICE_RESTORE_BACKUP: {},
+    SERVICE_GET_BACKUP: {},
 }
 
 
@@ -826,6 +836,25 @@ def test_every_field_and_mode_has_its_text(name):
     assert list(texts["selector"]["pattern_mode"]["options"]) == [
         str(mode) for mode in range(PATTERN_MAX_CUSTOM_MODE + 1)
     ]
+
+
+def test_overlays_are_named_by_the_effect_and_each_can_be_left_out():
+    """Snow and lightning are on or off, and one not given is not changed."""
+    entity = {"entity_id": "light.front_house"}
+
+    def fields(**data):
+        checked = _OVERLAYS_SCHEMA({**entity, **data})
+        del checked["entity_id"]
+        return checked
+
+    assert fields(name="Xmas", snow="on") == {"name": "Xmas", "snow": True}
+    assert fields(name="Xmas", lightning=False) == {"name": "Xmas", "lightning": False}
+    with pytest.raises(vol.Invalid):
+        _OVERLAYS_SCHEMA({**entity, "snow": True})
+    with pytest.raises(vol.Invalid):
+        _OVERLAYS_SCHEMA({**entity, "name": "Xmas", "snow": "lots"})
+    with pytest.raises(vol.Invalid):
+        _OVERLAYS_SCHEMA({**entity, "name": "Xmas", "rain": True})
 
 
 def test_pattern_to_save_is_described_in_the_words_of_one_to_show():

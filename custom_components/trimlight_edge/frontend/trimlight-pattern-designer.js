@@ -8,18 +8,33 @@
  * 30 dots with a number of bulbs each, an animation, brightness and speed,
  * and the patterns saved on the controller to load, change and delete.
  *
- * Everything goes through four actions of the integration: get_patterns,
- * show_pattern, save_pattern and delete_pattern. The card finds the
- * integration by them, so it holds no domain of its own.
+ * Everything goes through the integration's actions: get_patterns,
+ * show_pattern, save_pattern and delete_pattern for the patterns,
+ * set_overlays for the snow and lightning the controller plays over a saved
+ * one, and get_backup, create_backup and restore_backup for the backup
+ * Trimlight's cloud keeps of the controller. The card finds the integration
+ * by them, so it holds no domain of its own.
  *
- * Plain custom elements, no dependencies and no build step. Nothing here asks
- * Home Assistant for anything on a timer: the list of saved patterns is read
- * when the light's state changes, and after the card's own saves and deletes.
+ * A pattern can be shared as a line of text, its share code, and patterns
+ * others have shared are in a gallery in the integration's repository on
+ * GitHub. The card reads the gallery from there when it is opened, and fills
+ * in GitHub's form for adding a pattern to it.
+ *
+ * Plain custom elements, no dependencies and no build step. The list of saved
+ * patterns is read when the light's state changes, after the card's own
+ * changes, and every so often while the card shows something about it that
+ * can change unseen (see _needsRecheck). The backup is read when its section
+ * is opened, and the gallery when it is.
  */
 
 const CARD_TAG = "trimlight-pattern-designer";
 const CARD_NAME = "Trimlight Pattern Designer";
-const ACTIONS = ["show_pattern", "save_pattern", "delete_pattern", "get_patterns"];
+const ACTIONS = [
+  "show_pattern", "save_pattern", "delete_pattern", "get_patterns",
+  "set_overlays", "get_backup", "create_backup", "restore_backup",
+];
+// The actions that answer with data.
+const ANSWERING = ["get_patterns", "get_backup"];
 
 // What the actions take. The same numbers as const.py and pattern.py of the
 // integration; tests/test_frontend.py holds the two against each other.
@@ -139,6 +154,20 @@ const RECHECK_DELAY = 30000;
 
 const HEX = /^#[0-9A-Fa-f]{6}$/;
 
+// Sharing. A share code is a pattern as one line of JSON, marked with the
+// version of its form. The gallery is a list of shared patterns in the
+// integration's repository, read from GitHub when it is opened; patterns are
+// added to it through a form on GitHub, which the card fills in.
+const SHARE_VERSION = 1;
+const REPOSITORY = "Michael-Civitillo/trimlight-edge-ha";
+const GALLERY_URL = `https://raw.githubusercontent.com/${REPOSITORY}/main/patterns/index.json`;
+const GALLERY_PAGE = `https://github.com/${REPOSITORY}/blob/main/patterns/README.md`;
+const SHARE_FORM = `https://github.com/${REPOSITORY}/issues/new`;
+const SHARE_TEMPLATE = "share_pattern.yml";
+const MAX_CODE_LENGTH = 4000;
+const MAX_GALLERY = 500;
+const GALLERY_TEXT = 200;
+
 // The integrations found so far that offer the actions, for the card editor.
 const knownDomains = new Set();
 
@@ -183,7 +212,13 @@ function readPattern(raw) {
   if (!raw || typeof raw !== "object" || typeof raw.name !== "string" || !raw.name) {
     return null;
   }
-  const pattern = { name: raw.name, kind: "other", inUse: raw.in_use === true };
+  const pattern = {
+    name: raw.name,
+    kind: "other",
+    inUse: raw.in_use === true,
+    snow: raw.snow === true,
+    lightning: raw.lightning === true,
+  };
   if (Array.isArray(raw.colors) && Array.isArray(raw.counts)) {
     const colors = raw.colors.map(readColor);
     if (
@@ -230,6 +265,10 @@ function readInfo(raw) {
     max: isInt(raw.max_patterns) ? raw.max_patterns : 60,
     count: isInt(raw.count) ? raw.count : raw.patterns.length,
     problem: typeof raw.problem === "string" && raw.problem ? raw.problem : null,
+    overlaysProblem:
+      typeof raw.overlays_problem === "string" && raw.overlays_problem
+        ? raw.overlays_problem
+        : null,
     onTimer: raw.on_timer === true,
   };
 }
@@ -246,6 +285,8 @@ function blankDraft(brightness) {
     reverse: false,
     speed: DEFAULT_SPEED,
     brightness,
+    snow: false,
+    lightning: false,
   };
 }
 
@@ -263,6 +304,8 @@ function draftFrom(pattern, brightness) {
   }
   if (pattern.speed !== undefined) draft.speed = pattern.speed;
   if (pattern.brightness !== undefined) draft.brightness = pattern.brightness;
+  draft.snow = pattern.snow === true;
+  draft.lightning = pattern.lightning === true;
   return draft;
 }
 
@@ -286,7 +329,14 @@ function fieldsOf(draft) {
   };
 }
 
-const serialise = (draft) => JSON.stringify({ name: draft.name, ...fieldsOf(draft) });
+/** A draft as one string, to tell whether it changed: everything about it. */
+const serialise = (draft) =>
+  JSON.stringify({
+    name: draft.name,
+    ...fieldsOf(draft),
+    snow: draft.snow,
+    lightning: draft.lightning,
+  });
 
 /** Why a draft cannot be shown or saved as it is, or null. */
 function draftProblem(draft) {
@@ -315,6 +365,148 @@ function fieldsOfSaved(pattern) {
   if (pattern.speed === undefined) delete fields.speed;
   if (pattern.brightness === undefined) delete fields.brightness;
   return fields;
+}
+
+/**
+ * The share code of a draft: what makes the pattern, without the brightness,
+ * which is the house's own. It holds the name when there is one, and snow and
+ * lightning when they are on.
+ */
+function shareCode(draft) {
+  const code = { trimlight: SHARE_VERSION };
+  const name = tidyName(draft.name);
+  if (name) code.name = name;
+  Object.assign(code, fieldsOf(draft));
+  delete code.brightness;
+  if (draft.snow) code.snow = true;
+  if (draft.lightning) code.lightning = true;
+  return JSON.stringify(code);
+}
+
+/**
+ * A pattern someone shared, checked as a saved one is and held to what the
+ * actions take: { pattern } or { problem }. The pattern has no brightness,
+ * so a draft made from it keeps the one on the card.
+ */
+function readShared(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { problem: "That is not a pattern code." };
+  }
+  if (raw.trimlight !== undefined && raw.trimlight !== SHARE_VERSION) {
+    return {
+      problem:
+        "That pattern code comes from a newer version of the pattern designer." +
+        " Update the Trimlight Edge integration to open it.",
+    };
+  }
+  const pattern = readPattern({ ...raw, name: "shared", in_use: false });
+  if (!pattern || pattern.kind === "other") {
+    return { problem: "That code has no pattern in it the pattern designer can read." };
+  }
+  pattern.name =
+    typeof raw.name === "string"
+      ? tidyName(raw.name.replace(TYPED_APOSTROPHES, "'")).slice(0, 4 * NAME_MAX_LENGTH)
+      : "";
+  delete pattern.brightness;
+  const problem = draftProblem(draftFrom(pattern, 255));
+  return problem ? { problem: `That pattern cannot be shown as it is. ${problem}` } : { pattern };
+}
+
+/** Read a share code as it was pasted, from a chat or an e-mail as well. */
+function readCode(text) {
+  let body = typeof text === "string" ? text.trim() : "";
+  if (!body) return { problem: "Paste a pattern code first." };
+  if (body.length > MAX_CODE_LENGTH) return { problem: "That is too long to be a pattern code." };
+  // Quotes an app has curled, and the code block it may be in.
+  body = body.replace(/[\u201c\u201d\u201e\u201f\u2033]/g, '"');
+  const start = body.indexOf("{");
+  const end = body.lastIndexOf("}");
+  if (start < 0) {
+    return { problem: 'That is not a pattern code. A code starts with {"trimlight":' };
+  }
+  let raw;
+  try {
+    if (end < start) throw new SyntaxError("The code was cut off.");
+    raw = JSON.parse(body.slice(start, end + 1));
+  } catch (_err) {
+    return { problem: "That pattern code is not complete. Copy all of it, from { to }." };
+  }
+  return readShared(raw);
+}
+
+/** One pattern of the gallery, checked, or null. Its text is shown as text. */
+function readGalleryEntry(raw) {
+  if (!raw || typeof raw !== "object" || !raw.pattern || typeof raw.pattern !== "object") {
+    return null;
+  }
+  const read = readShared({ ...raw.pattern, name: raw.name });
+  const pattern = read.pattern;
+  if (
+    !pattern ||
+    pattern.kind !== "custom" ||
+    !pattern.name ||
+    pattern.name.length > NAME_MAX_LENGTH ||
+    !NAME_CHARACTERS.test(pattern.name)
+  ) {
+    return null;
+  }
+  const text = (value) =>
+    typeof value === "string" ? tidyName(value).slice(0, GALLERY_TEXT) : "";
+  return {
+    pattern,
+    author: text(raw.author),
+    description: text(raw.description),
+    occasion: text(raw.occasion) || "Other",
+  };
+}
+
+// The gallery as read from GitHub, for every card on the page: the read under
+// way or done. A read that failed is tried again when asked for.
+let galleryRead = null;
+
+function readGallery() {
+  if (!galleryRead) {
+    galleryRead = fetch(GALLERY_URL, { credentials: "omit", referrerPolicy: "no-referrer" })
+      .then((response) => {
+        if (!response.ok) throw new Error(`GitHub answered ${response.status}.`);
+        return response.json();
+      })
+      .then((raw) => {
+        if (!raw || typeof raw !== "object" || !Array.isArray(raw.patterns)) {
+          throw new Error("What GitHub sent is not the gallery.");
+        }
+        return raw.patterns.slice(0, MAX_GALLERY).map(readGalleryEntry).filter(Boolean);
+      })
+      .catch((err) => {
+        galleryRead = null;
+        throw err;
+      });
+  }
+  return galleryRead;
+}
+
+/**
+ * Draw a pattern along a strip: its colors, repeated. Short patterns are
+ * drawn bulb by bulb, a few times over; long ones once, to scale.
+ */
+function fillStrip(strip, dots) {
+  const bulbs = dots.reduce((total, dot) => total + dot.count, 0);
+  const times = bulbs && bulbs < 24 ? Math.ceil(24 / bulbs) : 1;
+  const asBulbs = bulbs > 0 && bulbs * times <= 60;
+  strip.classList.toggle("bulbs", asBulbs);
+  if (asBulbs) strip.style.setProperty("--bulbs", String(bulbs * times));
+  const parts = [];
+  for (let time = 0; time < times; time += 1) {
+    for (const dot of dots) {
+      const part = document.createElement("i");
+      part.style.flex = `${Math.min(dot.count, MAX_PIXEL_LEN)} 0 0`;
+      if (dot.color === SKIP) part.className = "off";
+      else if (dot.color === "#000000") part.className = "dark";
+      else part.style.backgroundColor = dot.color;
+      parts.push(part);
+    }
+  }
+  strip.replaceChildren(...parts);
 }
 
 function readStore(key) {
@@ -544,6 +736,7 @@ const STYLE = `
   .status { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; font-size: 13px; line-height: 1.4; min-height: 18px; }
   .status.error { color: var(--error-color, #db4437); }
   .status.success { color: var(--success-color, #43a047); }
+  .status.idle { min-height: 0; margin-top: 0; }
   .spinner {
     flex: none; width: 14px; height: 14px; margin-top: 2px; border-radius: 50%;
     border: 2px solid var(--divider-color, #ccc); border-top-color: var(--primary-color);
@@ -551,6 +744,46 @@ const STYLE = `
   }
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+  .pair { display: flex; flex-wrap: wrap; gap: 0 24px; }
+  .links { display: flex; flex-wrap: wrap; gap: 0 16px; margin: 2px 0 0 84px; }
+  @container (max-width: 339px) { .links { margin-left: 72px; } }
+  .link {
+    border: 0; background: none; padding: 6px 0; font-size: 14px;
+    color: var(--primary-color); text-decoration: none;
+  }
+  .link:hover { text-decoration: underline; }
+  .link[aria-expanded="true"] { font-weight: 500; }
+  .panel {
+    margin-top: 10px; padding: 12px; border-radius: 12px;
+    border: 1px solid var(--divider-color, #ccc);
+  }
+  .panel > .hint:first-child { margin-top: 0; }
+  textarea {
+    display: block; width: 100%; box-sizing: border-box; margin: 8px 0 0; padding: 8px 10px;
+    font: 12px/1.45 var(--code-font-family, ui-monospace, monospace);
+    color: var(--primary-text-color); background: var(--card-background-color, #fff);
+    border: 1px solid var(--divider-color, #ccc); border-radius: 8px; resize: vertical;
+    word-break: break-all;
+  }
+  textarea:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+  .gallery-list {
+    display: grid; gap: 8px; margin-top: 10px; max-height: 440px; overflow-y: auto;
+  }
+  .item {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+    gap: 6px 12px; padding: 8px 10px; border-radius: 10px;
+    background: color-mix(in srgb, var(--primary-text-color) 5%, transparent);
+  }
+  .item .track { grid-column: 1 / -1; margin: 0; padding: 4px 6px; }
+  .item .strip { height: 8px; }
+  .item-name { font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
+  .item-meta, .item-desc {
+    font-size: 12px; line-height: 1.4; color: var(--secondary-text-color); overflow-wrap: anywhere;
+  }
+  details.more { margin-top: 16px; border-top: 1px solid var(--divider-color, #ccc); }
+  details.more > summary { cursor: pointer; padding: 14px 0 4px; font-size: 14px; font-weight: 500; }
+  .backup-state { margin: 10px 0 0; font-size: 14px; }
 `;
 
 const PLUS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z"/></svg>';
@@ -574,6 +807,33 @@ const MARKUP = `
           <select id="saved"></select>
           <span class="aside" id="saved-count"></span>
         </div>
+        <div class="links">
+          <button type="button" class="link" id="gallery-toggle" aria-expanded="false"
+            aria-controls="gallery">Browse the gallery</button>
+          <button type="button" class="link" id="import-toggle" aria-expanded="false"
+            aria-controls="import">Open a pattern code</button>
+        </div>
+        <div class="panel" id="gallery" hidden>
+          <p class="hint">Patterns other Trimlight owners have shared. The list comes from GitHub.</p>
+          <div class="row">
+            <select id="occasion" aria-label="Occasion"></select>
+            <span class="spacer"></span>
+            <a class="link" id="gallery-page" target="_blank" rel="noopener noreferrer">See it on GitHub</a>
+          </div>
+          <div class="gallery-list" id="gallery-list"></div>
+          <p class="hint" id="gallery-hint"></p>
+          <button type="button" class="btn small" id="gallery-retry" hidden>Try again</button>
+        </div>
+        <div class="panel" id="import" hidden>
+          <p class="hint">Someone sent you a pattern code? Paste it here to open the pattern.</p>
+          <textarea id="import-code" rows="3" spellcheck="false" autocomplete="off"
+            aria-label="Pattern code" placeholder="Paste a pattern code here"></textarea>
+          <div class="row">
+            <button type="button" class="btn small" id="import-open">Open it</button>
+          </div>
+          <p class="hint bad" id="import-hint"></p>
+        </div>
+        <div class="spot" data-place="pick"></div>
         <div class="field">
           <label for="name">Name</label>
           <input id="name" type="text" maxlength="${NAME_MAX_LENGTH}" autocomplete="off"
@@ -644,6 +904,13 @@ const MARKUP = `
           <output for="speed" id="speed-out"></output>
         </div>
 
+        <h3>Snow &amp; lightning</h3>
+        <div class="pair">
+          <label class="check"><input id="snow" type="checkbox"> Snow</label>
+          <label class="check"><input id="lightning" type="checkbox"> Lightning</label>
+        </div>
+        <p class="hint" id="overlay-hint"></p>
+
         <label class="check" style="margin-top: 8px">
           <input id="live" type="checkbox"> Show changes on the lights as I make them
         </label>
@@ -651,18 +918,51 @@ const MARKUP = `
           <button type="button" class="btn" id="show">Show on lights</button>
           <button type="button" class="btn filled" id="save">Save</button>
           <span class="spacer"></span>
+          <button type="button" class="btn" id="share-toggle" aria-expanded="false"
+            aria-controls="share">Share</button>
           <button type="button" class="btn danger" id="delete">Delete</button>
         </div>
-        <div class="confirm" id="confirm" hidden>
-          <span id="confirm-text"></span>
-          <button type="button" class="btn" id="confirm-no">Cancel</button>
-          <button type="button" class="btn filled" id="confirm-yes"></button>
+        <div class="spot" data-place="main">
+          <div id="feedback">
+            <div class="confirm" id="confirm" hidden>
+              <span id="confirm-text"></span>
+              <button type="button" class="btn" id="confirm-no">Cancel</button>
+              <button type="button" class="btn filled" id="confirm-yes"></button>
+            </div>
+            <div class="status" id="status" role="status" aria-live="polite">
+              <span class="spinner" id="spinner" hidden></span>
+              <span id="status-text"></span>
+            </div>
+          </div>
         </div>
         <p class="hint" id="hint"></p>
-        <div class="status" id="status" role="status" aria-live="polite">
-          <span class="spinner" id="spinner" hidden></span>
-          <span id="status-text"></span>
+        <div class="panel" id="share" hidden>
+          <p class="hint" id="share-hint"></p>
+          <textarea id="share-code" rows="3" readonly spellcheck="false"
+            aria-label="Pattern code"></textarea>
+          <div class="row">
+            <button type="button" class="btn small" id="copy">Copy code</button>
+            <button type="button" class="btn small" id="to-gallery">Add it to the gallery</button>
+          </div>
+          <p class="hint" id="to-gallery-hint"></p>
+          <div class="spot" data-place="share"></div>
         </div>
+
+        <details class="more" id="backup-box">
+          <summary>Backup</summary>
+          <p class="hint">
+            Trimlight's cloud keeps one backup of the controller at a time.
+            Restoring it puts the controller back the way it was when the backup
+            was made, so patterns saved since then are lost.
+          </p>
+          <p class="backup-state" id="backup-state"></p>
+          <div class="actions" id="backup-actions">
+            <button type="button" class="btn" id="backup">Back up now</button>
+            <button type="button" class="btn danger" id="restore">Restore</button>
+          </div>
+          <div class="spot" data-place="backup"></div>
+          <p class="hint" id="backup-hint"></p>
+        </details>
       </div>
     </div>
   </ha-card>
@@ -729,6 +1029,17 @@ class TrimlightPatternDesigner extends HTMLElement {
     this._pickTarget = -1;
     this._pickAdded = false;
     this._kept = keptColors();
+    // The panels that are open: the gallery, a code to open, and sharing.
+    this._galleryOpen = false;
+    this._importOpen = false;
+    this._sharing = false;
+    this._gallery = { loading: false, error: null, entries: null, occasion: "" };
+    this._galleryDrawn = null;
+    this._importProblem = null;
+    // The backup Trimlight's cloud holds for the light, read when its section
+    // is opened, and the number of the latest read.
+    this._backup = null;
+    this._backupRead = 0;
   }
 
   // ------------------------------------------------------------------ //
@@ -850,6 +1161,20 @@ class TrimlightPatternDesigner extends HTMLElement {
       confirmText: find("#confirm-text"), confirmYes: find("#confirm-yes"),
       confirmNo: find("#confirm-no"), hint: find("#hint"), status: find("#status"),
       spinner: find("#spinner"), statusText: find("#status-text"),
+      feedback: find("#feedback"),
+      snow: find("#snow"), lightning: find("#lightning"), overlayHint: find("#overlay-hint"),
+      galleryToggle: find("#gallery-toggle"), importToggle: find("#import-toggle"),
+      gallery: find("#gallery"), occasion: find("#occasion"),
+      galleryPage: find("#gallery-page"), galleryList: find("#gallery-list"),
+      galleryHint: find("#gallery-hint"), galleryRetry: find("#gallery-retry"),
+      importPanel: find("#import"), importCode: find("#import-code"),
+      importOpen: find("#import-open"), importHint: find("#import-hint"),
+      shareToggle: find("#share-toggle"), share: find("#share"),
+      shareHint: find("#share-hint"), shareCode: find("#share-code"), copy: find("#copy"),
+      toGallery: find("#to-gallery"), toGalleryHint: find("#to-gallery-hint"),
+      backupBox: find("#backup-box"), backupState: find("#backup-state"),
+      backupActions: find("#backup-actions"), backup: find("#backup"),
+      restore: find("#restore"), backupHint: find("#backup-hint"),
     };
     this._els = els;
 
@@ -945,6 +1270,53 @@ class TrimlightPatternDesigner extends HTMLElement {
     els.delete.addEventListener("click", () => this._onDelete());
     els.confirmYes.addEventListener("click", () => this._answer(true));
     els.confirmNo.addEventListener("click", () => this._answer(false));
+
+    for (const key of ["snow", "lightning"]) {
+      els[key].addEventListener("change", () => {
+        this._draft[key] = els[key].checked;
+        this._edited();
+      });
+    }
+
+    els.galleryPage.href = GALLERY_PAGE;
+    els.galleryToggle.addEventListener("click", () => this._togglePanel("gallery"));
+    els.importToggle.addEventListener("click", () => this._togglePanel("import"));
+    els.shareToggle.addEventListener("click", () => this._togglePanel("share"));
+    els.occasion.addEventListener("change", () => {
+      this._gallery.occasion = els.occasion.value;
+      this._renderPanels();
+    });
+    els.galleryRetry.addEventListener("click", () => this._loadGallery());
+    els.galleryList.addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-entry]");
+      const entries = this._gallery.entries;
+      const entry = button && entries ? entries[Number(button.dataset.entry)] : null;
+      if (entry) this._openShared(entry.pattern, "the gallery");
+    });
+    els.importCode.addEventListener("input", () => {
+      if (!this._importProblem) return;
+      this._importProblem = null;
+      this._renderPanels();
+    });
+    els.importOpen.addEventListener("click", () => this._onImport());
+    els.shareCode.addEventListener("focus", () => els.shareCode.select());
+    els.copy.addEventListener("click", () => this._copyCode());
+    els.toGallery.addEventListener("click", () => this._toGallery());
+
+    els.backupBox.addEventListener("toggle", () => {
+      if (els.backupBox.open) {
+        // Read each time it is opened: a backup can be made in the Trimlight
+        // app meanwhile, and a read that failed is tried again.
+        const backup = this._backupFor(this._entityId);
+        if (!(backup && backup.loading)) this._loadBackup();
+      } else if (this._confirm && this._confirm.place === "backup") {
+        // A question that can no longer be seen is not left holding the card.
+        this._confirm = null;
+        this._render();
+      }
+    });
+    els.backup.addEventListener("click", () => this._onBackup());
+    els.restore.addEventListener("click", () => this._onRestore());
   }
 
   // ------------------------------------------------------------------ //
@@ -1014,6 +1386,8 @@ class TrimlightPatternDesigner extends HTMLElement {
     }
     this._baseline = serialise(blankDraft(this._draft.brightness));
     if (entityId) this._load();
+    this._backup = null;
+    if (entityId && this._els && this._els.backupBox.open) this._loadBackup();
   }
 
   _onLightChosen() {
@@ -1045,7 +1419,7 @@ class TrimlightPatternDesigner extends HTMLElement {
       service,
       service_data: data,
       target: { entity_id: entityId },
-      ...(service === "get_patterns" ? { return_response: true } : {}),
+      ...(ANSWERING.includes(service) ? { return_response: true } : {}),
     });
   }
 
@@ -1091,8 +1465,8 @@ class TrimlightPatternDesigner extends HTMLElement {
    * Whether what the card shows from the list can change while the light's
    * state stays as it is, so that only reading the list again shows the
    * change: a list that could not be read, or that Home Assistant cannot rely
-   * on until a poll goes through, and an open pattern that a timer, the
-   * rotation or an overlay uses, until the Trimlight app lets go of it.
+   * on until a poll goes through, and an open pattern that a timer or the
+   * rotation uses, until the Trimlight app lets go of it.
    */
   _needsRecheck() {
     if (!this._entityId || !this._reachable()) return false;
@@ -1129,7 +1503,14 @@ class TrimlightPatternDesigner extends HTMLElement {
         this._source = stored.name;
         // The name as the controller has it, unless it was changed since.
         if (nameKey(this._draft.name) === saved.key) this._draft.name = stored.name;
-        this._baseline = JSON.stringify({ name: stored.name, ...saved.fields });
+        // Snow and lightning as the controller has them: ones that could not
+        // be set leave the pattern to save again.
+        this._baseline = JSON.stringify({
+          name: stored.name,
+          ...saved.fields,
+          snow: stored.snow,
+          lightning: stored.lightning,
+        });
       }
     }
     if (this._source === null) return;
@@ -1160,6 +1541,16 @@ class TrimlightPatternDesigner extends HTMLElement {
 
   _isDirty() {
     return serialise(this._draft) !== this._baseline;
+  }
+
+  /** Whether anything but the snow and lightning changed since the last load or save. */
+  _patternDirty() {
+    const base = JSON.parse(this._baseline);
+    delete base.snow;
+    delete base.lightning;
+    return (
+      JSON.stringify(base) !== JSON.stringify({ name: this._draft.name, ...fieldsOf(this._draft) })
+    );
   }
 
   _sourcePattern() {
@@ -1354,10 +1745,20 @@ class TrimlightPatternDesigner extends HTMLElement {
     );
   }
 
-  _say(kind, text) {
+  /** Whether the lights are on. */
+  _isOn() {
+    const state = this._state();
+    return Boolean(state && state.state === "on");
+  }
+
+  /**
+   * What happened, shown by the part of the card it is about: "main" (the
+   * pattern's actions), "pick" (opening a pattern), "share" or "backup".
+   */
+  _say(kind, text, place = "main") {
     clearTimeout(this._messageTimer);
     this._messageTimer = 0;
-    this._message = kind ? { kind, text } : null;
+    this._message = kind ? { kind, text, place } : null;
     if (kind === "success") {
       this._messageTimer = setTimeout(() => {
         this._messageTimer = 0;
@@ -1367,8 +1768,10 @@ class TrimlightPatternDesigner extends HTMLElement {
     }
   }
 
-  _ask(text, label, danger, action) {
-    this._confirm = { text, label, danger, action };
+  _ask(text, label, danger, action, place = "main") {
+    this._confirm = { text, label, danger, action, place };
+    // What was said before is about something else.
+    if (this._message && this._message.kind !== "error") this._say(null);
     this._render();
     this._els.confirmNo.focus();
   }
@@ -1385,20 +1788,20 @@ class TrimlightPatternDesigner extends HTMLElement {
    * Run one thing the user asked for, with the card held meanwhile, and say
    * how it went. Returns whether it went through.
    */
-  async _run(text, work, done) {
+  async _run(text, work, done, place = "main") {
     if (this._busy) return false;
     this._stopLive();
     this._confirm = null;
-    this._busy = { text };
+    this._busy = { text, place };
     this._say(null);
     this._render();
     let went = false;
     try {
       await work();
       went = true;
-      this._say("success", done);
+      this._say("success", done, place);
     } catch (err) {
-      this._say("error", textOf(err));
+      this._say("error", textOf(err), place);
     } finally {
       this._busy = null;
       this._liveSent = null;
@@ -1425,10 +1828,14 @@ class TrimlightPatternDesigner extends HTMLElement {
     }
     if (draftProblem(this._draft)) return false;
     const fields = fieldsOf(this._draft);
+    const later =
+      this._draft.snow || this._draft.lightning
+        ? " Snow and lightning start once it is saved."
+        : "";
     return this._run(
       `Showing the pattern.${wait}`,
       () => this._call(this._domain, "show_pattern", fields),
-      "The lights are showing the pattern. It is not saved."
+      `The lights are showing the pattern. It is not saved.${later}`
     );
   }
 
@@ -1440,33 +1847,67 @@ class TrimlightPatternDesigner extends HTMLElement {
         `Replace the saved pattern '${naming.existing.name}' with this one?`,
         "Replace",
         false,
-        () => this._save(naming.send)
+        () => this._save(naming.send, naming.existing)
       );
       return;
     }
-    this._save(naming.send);
+    this._save(naming.send, naming.existing);
   }
 
-  _save(name) {
-    const fields = fieldsOf(this._draft);
+  /**
+   * Save the pattern under a name, over the saved pattern of that name if
+   * there is one, and give it the snow and lightning on the card. When those
+   * are all that changed on a saved pattern, the pattern is not saved again.
+   */
+  _save(name, existing) {
+    const draft = this._draft;
+    const fields = fieldsOf(draft);
+    const had = existing || { snow: false, lightning: false };
+    const overlays = {};
+    if (draft.snow !== had.snow) overlays.snow = draft.snow;
+    if (draft.lightning !== had.lightning) overlays.lightning = draft.lightning;
+    const setOverlays = Object.keys(overlays).length > 0;
+    const savePattern = !(existing && existing.name === this._source && !this._patternDirty());
+    const target = savePattern ? name : existing.name;
+    // The baseline once the snow and lightning alone are saved.
+    const after = JSON.stringify({ ...JSON.parse(this._baseline), ...overlays });
     const wait = this._comesOnFirst()
       ? " The lights are brought on first, which takes ten to twenty seconds."
       : "";
+    const more = setOverlays
+      ? " Then its snow and lightning are set, which takes ten to twenty seconds more."
+      : "";
     return this._run(
-      `Saving '${name}'.${wait}`,
+      savePattern
+        ? `Saving '${name}'.${wait}${more}`
+        : `Saving the snow and lightning of '${target}'.${wait} This takes ten to twenty seconds.`,
       async () => {
-        await this._call(this._domain, "save_pattern", { name, ...fields });
-        this._justSaved = { key: nameKey(name), fields };
+        if (savePattern) {
+          await this._call(this._domain, "save_pattern", { name, ...fields });
+          this._justSaved = { key: nameKey(name), fields };
+        } else if (!this._isOn()) {
+          // The controller takes snow and lightning only while it is on.
+          await this._call("light", "turn_on", { effect: target });
+        }
+        if (setOverlays) {
+          await this._call(this._domain, "set_overlays", { name: target, ...overlays });
+          // Shown again, so that what changed plays from now on.
+          await this._call("light", "turn_on", { effect: target });
+          if (!savePattern && this._source === target) this._baseline = after;
+        }
       },
-      `Saved '${name}'. It is one of the light's effects now, and the lights are showing it.`
+      savePattern
+        ? `Saved '${name}'. It is one of the light's effects now, and the lights are showing it.`
+        : `Saved the snow and lightning of '${target}'. The lights are showing it.`
     );
   }
 
   _onDelete() {
     const source = this._sourcePattern();
     if (!source) return;
+    const too = source.snow || source.lightning ? " Its snow and lightning go with it." : "";
     this._ask(
-      `Delete '${source.name}' from the controller? It cannot be brought back.`,
+      `Delete '${source.name}' from the controller?${too} It cannot be brought back.`,
       "Delete",
       true,
       () => this._delete(source)
@@ -1480,10 +1921,19 @@ class TrimlightPatternDesigner extends HTMLElement {
     // lights are first shown the same pattern as one that is not saved, so
     // they look as they did, and the effect is then free to go.
     const stand = state && state.attributes.effect === name ? fieldsOfSaved(pattern) : null;
+    // Snow and lightning keep an effect from being deleted: they are turned
+    // off first.
+    const off = {};
+    if (pattern.snow) off.snow = false;
+    if (pattern.lightning) off.lightning = false;
+    const offFirst = Object.keys(off).length > 0;
     const went = await this._run(
-      `Deleting '${name}'. Home Assistant waits to see it gone from the` +
-        " controller, which takes ten to twenty seconds.",
+      `Deleting '${name}'.` +
+        (offFirst ? " Its snow and lightning are turned off first." : "") +
+        " Home Assistant waits to see it gone from the controller, which takes" +
+        (offFirst ? " ten to twenty seconds for each." : " ten to twenty seconds."),
       async () => {
+        if (offFirst) await this._call(this._domain, "set_overlays", { name, ...off });
         if (stand) await this._call(this._domain, "show_pattern", stand);
         await this._call(this._domain, "delete_pattern", { name });
       },
@@ -1494,6 +1944,260 @@ class TrimlightPatternDesigner extends HTMLElement {
       this._say("success", `Deleted '${name}'.`);
       this._render();
     }
+  }
+
+  // ------------------------------------------------------------------ //
+  // Sharing, the gallery, and patterns others shared                   //
+  // ------------------------------------------------------------------ //
+
+  _togglePanel(which) {
+    if (which === "share") {
+      this._sharing = !this._sharing;
+    } else {
+      // One of the two at a time: both are for opening a pattern.
+      const open = which === "gallery" ? !this._galleryOpen : !this._importOpen;
+      this._galleryOpen = which === "gallery" && open;
+      this._importOpen = which === "import" && open;
+      this._importProblem = null;
+      if (this._galleryOpen && !this._gallery.entries) this._loadGallery();
+    }
+    this._render();
+    if (which === "import" && this._importOpen) this._els.importCode.focus();
+  }
+
+  async _loadGallery() {
+    const gallery = this._gallery;
+    if (gallery.loading) return;
+    gallery.loading = true;
+    gallery.error = null;
+    this._renderPanels();
+    try {
+      gallery.entries = await readGallery();
+    } catch (err) {
+      // A network error says nothing more than that it failed.
+      const why = err instanceof TypeError ? "." : `: ${textOf(err)}`;
+      gallery.error =
+        `The gallery could not be read from GitHub${why}` +
+        " Check the connection and try again, or see it on GitHub.";
+    } finally {
+      gallery.loading = false;
+      this._renderPanels();
+    }
+  }
+
+  /** Open a pattern someone shared as one that is not saved yet. */
+  _openShared(pattern, from) {
+    if (this._busy) return;
+    const go = () => {
+      const brightness = this._lightBrightness();
+      this._draft = draftFrom(pattern, brightness);
+      this._baseline = serialise(blankDraft(brightness));
+      this._source = null;
+      this._justSaved = null;
+      this._selected = this._within(MAX_COLORS);
+      this._galleryOpen = false;
+      this._importOpen = false;
+      if (from === "the code") this._els.importCode.value = "";
+      const what = pattern.name ? `'${pattern.name}'` : "the pattern";
+      this._say(
+        "info",
+        `Opened ${what} from ${from}. It is not saved yet: try it with Show on` +
+          " lights, and Save it to keep it.",
+        "pick"
+      );
+      this._render();
+      this._liveSoon();
+      this._recheckLater();
+    };
+    if (!this._isDirty()) {
+      go();
+      return;
+    }
+    const name = tidyName(this._draft.name);
+    this._ask(
+      name ? `Discard the changes to '${name}'?` : "Discard the pattern you started?",
+      "Discard",
+      false,
+      go,
+      "pick"
+    );
+  }
+
+  _onImport() {
+    const read = readCode(this._els.importCode.value);
+    this._importProblem = read.problem || null;
+    if (read.pattern) this._openShared(read.pattern, "the code");
+    else this._renderPanels();
+  }
+
+  async _copyCode() {
+    const area = this._els.shareCode;
+    const code = area.value;
+    if (!code) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(code);
+        copied = true;
+      }
+    } catch (_err) {
+      copied = false;
+    }
+    if (!copied) {
+      // Over plain http, the browser keeps the clipboard from scripts.
+      area.focus();
+      area.select();
+      try {
+        copied = document.execCommand("copy");
+      } catch (_err) {
+        copied = false;
+      }
+    }
+    this._say(
+      copied ? "success" : "info",
+      copied ? "Copied the pattern code." : "The code is selected: copy it from there.",
+      "share"
+    );
+    this._render();
+  }
+
+  /** The name a pattern goes into the gallery under, or why it cannot. */
+  _galleryName() {
+    const draft = this._draft;
+    if (draftProblem(draft)) return { problem: "" };
+    if (draft.kind !== "custom") {
+      return { problem: "The gallery takes patterns of colors, not built-in animations." };
+    }
+    const name = tidyName(draft.name.replace(TYPED_APOSTROPHES, "'"));
+    if (!name) return { problem: "Name the pattern to add it to the gallery." };
+    if (name.length > NAME_MAX_LENGTH || !NAME_CHARACTERS.test(name)) {
+      return {
+        problem:
+          `To add it to the gallery, give it a name of up to ${NAME_MAX_LENGTH}` +
+          " letters, digits, spaces and apostrophes.",
+      };
+    }
+    return { name };
+  }
+
+  _toGallery() {
+    const { name } = this._galleryName();
+    if (!name) return;
+    const params = new URLSearchParams({
+      template: SHARE_TEMPLATE,
+      title: `Pattern: ${name}`,
+      code: shareCode(this._draft),
+    });
+    window.open(`${SHARE_FORM}?${params}`, "_blank", "noopener,noreferrer");
+    this._say(
+      "info",
+      "GitHub opens in a new tab with the form filled in: choose an occasion," +
+        " add a line about the pattern if you like, and submit it.",
+      "share"
+    );
+    this._render();
+  }
+
+  // ------------------------------------------------------------------ //
+  // The backup                                                         //
+  // ------------------------------------------------------------------ //
+
+  _backupFor(entityId) {
+    return this._backup && this._backup.entityId === entityId ? this._backup : null;
+  }
+
+  async _loadBackup() {
+    const entityId = this._entityId;
+    if (!entityId || !this._hass) return;
+    this._backupRead += 1;
+    const read = this._backupRead;
+    this._backup = { entityId, loading: true };
+    this._renderBackup();
+    let backup;
+    try {
+      const answer = await this._call(this._domain, "get_backup", {}, entityId);
+      const raw = answer && answer.response && answer.response[entityId];
+      if (!raw || typeof raw !== "object") {
+        throw new Error("Home Assistant's answer was not a backup.");
+      }
+      backup = {
+        entityId,
+        backedUp: raw.backed_up === true,
+        time: typeof raw.time === "string" && raw.time ? raw.time : null,
+        label: typeof raw.label === "string" && raw.label ? raw.label : null,
+      };
+    } catch (err) {
+      backup = { entityId, error: textOf(err) };
+    }
+    if (read !== this._backupRead || entityId !== this._entityId) return;
+    this._backup = backup;
+    this._renderBackup();
+  }
+
+  /** When a backup was made, written the way the user reads times, or "". */
+  _when(backup) {
+    const date = backup.time ? new Date(backup.time) : null;
+    if (date && !Number.isNaN(date.getTime())) {
+      const hass = this._hass;
+      const locale = hass && hass.locale;
+      const options = { dateStyle: "medium", timeStyle: "short" };
+      // The user's profile can have times shown in the server's zone.
+      if (locale && locale.time_zone === "server" && hass.config && hass.config.time_zone) {
+        options.timeZone = hass.config.time_zone;
+      }
+      try {
+        return date.toLocaleString((locale && locale.language) || undefined, options);
+      } catch (_err) {
+        return date.toLocaleString();
+      }
+    }
+    return backup.label || "";
+  }
+
+  _onBackup() {
+    const backup = this._backupFor(this._entityId);
+    const go = async () => {
+      await this._run(
+        "Backing up the controller. This takes a few seconds.",
+        () => this._call(this._domain, "create_backup", {}),
+        "Backed up the controller.",
+        "backup"
+      );
+      this._loadBackup();
+    };
+    if (backup && backup.backedUp) {
+      const when = this._when(backup);
+      this._ask(
+        `Replace the backup${when ? ` from ${when}` : ""} with a new one? The cloud keeps only one.`,
+        "Back up",
+        false,
+        go,
+        "backup"
+      );
+      return;
+    }
+    go();
+  }
+
+  _onRestore() {
+    const backup = this._backupFor(this._entityId);
+    if (!backup || !backup.backedUp) return;
+    const when = this._when(backup);
+    this._ask(
+      `Restore the backup${when ? ` from ${when}` : ""}? The controller goes back` +
+        " the way it was then, and patterns saved since are lost.",
+      "Restore",
+      true,
+      () =>
+        this._run(
+          "Restoring the backup. Home Assistant then reads the controller's" +
+            " patterns again, which takes ten to twenty seconds.",
+          () => this._call(this._domain, "restore_backup", {}),
+          "Restored the backup.",
+          "backup"
+        ),
+      "backup"
+    );
   }
 
   // ------------------------------------------------------------------ //
@@ -1597,6 +2301,8 @@ class TrimlightPatternDesigner extends HTMLElement {
     this._renderSaved();
     this._renderDraft();
     this._renderActions();
+    this._renderPanels();
+    this._renderBackup();
     this._renderStatus();
   }
 
@@ -1753,7 +2459,7 @@ class TrimlightPatternDesigner extends HTMLElement {
     const problem = custom && dots.length ? draftProblem(draft) : null;
     els.patternHint.textContent = problem || "";
 
-    this._renderStrip(dots, bulbs);
+    this._renderStrip(dots);
 
     setValue(els.mode, draft.mode);
     const thin =
@@ -1770,33 +2476,26 @@ class TrimlightPatternDesigner extends HTMLElement {
     els.brightnessOut.textContent = percent(draft.brightness);
     setValue(els.speed, draft.speed);
     els.speedOut.textContent = percent(draft.speed);
+
+    els.snow.checked = draft.snow;
+    els.lightning.checked = draft.lightning;
+    const info = this._info;
+    let overlayHint = "The controller plays them over the pattern whenever it shows it.";
+    if (info && info.overlaysProblem) overlayHint = info.overlaysProblem;
+    else if ((draft.snow || draft.lightning) && (this._source === null || this._isDirty())) {
+      overlayHint += " They start once the pattern is saved.";
+    }
+    els.overlayHint.textContent = overlayHint;
   }
 
   /** The pattern as it lies along the strip: its colors, repeated. */
-  _renderStrip(dots, bulbs) {
+  _renderStrip(dots) {
     const strip = this._els.strip;
     const key = dots.map((dot) => `${dot.color}*${dot.count}`).join(" ");
     if (strip.dataset.pattern === key) return;
     strip.dataset.pattern = key;
     this._els.track.hidden = !dots.length;
-    // Short patterns are drawn bulb by bulb, a few times over. Long ones are
-    // drawn once, to scale.
-    const times = bulbs && bulbs < 24 ? Math.ceil(24 / bulbs) : 1;
-    const asBulbs = bulbs > 0 && bulbs * times <= 60;
-    strip.classList.toggle("bulbs", asBulbs);
-    if (asBulbs) strip.style.setProperty("--bulbs", String(bulbs * times));
-    const parts = [];
-    for (let time = 0; time < times; time += 1) {
-      for (const dot of dots) {
-        const part = document.createElement("i");
-        part.style.flex = `${Math.min(dot.count, MAX_PIXEL_LEN)} 0 0`;
-        if (dot.color === SKIP) part.className = "off";
-        else if (dot.color === "#000000") part.className = "dark";
-        else part.style.backgroundColor = dot.color;
-        parts.push(part);
-      }
-    }
-    strip.replaceChildren(...parts);
+    fillStrip(strip, dots);
   }
 
   _renderActions() {
@@ -1812,7 +2511,8 @@ class TrimlightPatternDesigner extends HTMLElement {
     const on = Boolean(state && state.state === "on");
     const changeable = Boolean(info && !info.problem);
 
-    els.actions.hidden = Boolean(asking);
+    els.actions.hidden = Boolean(asking) && asking.place === "main";
+    els.backupActions.hidden = Boolean(asking) && asking.place === "backup";
     els.confirm.hidden = !asking;
     if (asking) {
       els.confirmText.textContent = asking.text;
@@ -1831,9 +2531,9 @@ class TrimlightPatternDesigner extends HTMLElement {
     const hints = [];
     if (source && source.inUse) {
       hints.push(
-        `'${source.name}' cannot be deleted while a timer, the rotation of` +
-          " patterns or an overlay on the controller uses it. Take it out of" +
-          " there in the Trimlight app first."
+        `'${source.name}' cannot be deleted while a timer or the rotation of` +
+          " patterns on the controller uses it. Take it out of there in the" +
+          " Trimlight app first."
       );
     } else if (source && state && state.state === "off") {
       hints.push("To delete a pattern, turn the lights on first.");
@@ -1847,14 +2547,156 @@ class TrimlightPatternDesigner extends HTMLElement {
     els.hint.textContent = hints.join(" ");
   }
 
+  /** The gallery, the code to open, and the panel for sharing the pattern. */
+  _renderPanels() {
+    const els = this._els;
+    if (!els) return;
+    els.galleryToggle.setAttribute("aria-expanded", String(this._galleryOpen));
+    els.importToggle.setAttribute("aria-expanded", String(this._importOpen));
+    els.gallery.hidden = !this._galleryOpen;
+    els.importPanel.hidden = !this._importOpen;
+    els.importHint.textContent = this._importProblem || "";
+    els.importOpen.disabled = Boolean(this._busy);
+    if (this._galleryOpen) this._renderGallery();
+
+    els.shareToggle.setAttribute("aria-expanded", String(this._sharing));
+    els.share.hidden = !this._sharing;
+    if (!this._sharing) return;
+    const problem = draftProblem(this._draft);
+    const code = problem ? "" : shareCode(this._draft);
+    if (els.shareCode.value !== code) els.shareCode.value = code;
+    els.shareCode.hidden = !code;
+    els.copy.disabled = !code;
+    els.shareHint.textContent = problem
+      ? `There is nothing to share yet. ${problem}`
+      : "Anyone can open the pattern from this code in their own pattern designer." +
+        " Send it, or post it.";
+    const gallery = this._galleryName();
+    els.toGallery.disabled = !gallery.name;
+    els.toGalleryHint.textContent = gallery.name
+      ? "Opens a form on GitHub with the code filled in. It takes a free GitHub account."
+      : gallery.problem;
+  }
+
+  _renderGallery() {
+    const els = this._els;
+    const gallery = this._gallery;
+    const entries = gallery.entries || [];
+    // In the gallery's own order, which goes through the year.
+    const occasions = [...new Set(entries.map((entry) => entry.occasion))];
+    if (gallery.occasion && !occasions.includes(gallery.occasion)) gallery.occasion = "";
+    setOptions(els.occasion, [
+      ["", "All occasions"],
+      ...occasions.map((occasion) => [occasion, occasion]),
+    ]);
+    setValue(els.occasion, gallery.occasion);
+    els.occasion.hidden = !entries.length;
+    els.galleryRetry.hidden = !gallery.error || gallery.loading;
+    let hint = "";
+    if (gallery.loading) hint = "Reading the gallery from GitHub\u2026";
+    else if (gallery.error) hint = gallery.error;
+    else if (gallery.entries && !entries.length) {
+      hint = "Nothing has been shared yet. Be the first: Share, under the pattern.";
+    }
+    els.galleryHint.textContent = hint;
+
+    const drawn = this._galleryDrawn;
+    if (!drawn || drawn.entries !== gallery.entries || drawn.occasion !== gallery.occasion) {
+      this._galleryDrawn = { entries: gallery.entries, occasion: gallery.occasion };
+      const items = [];
+      entries.forEach((entry, at) => {
+        if (gallery.occasion && entry.occasion !== gallery.occasion) return;
+        items.push(this._galleryItem(entry, at));
+      });
+      els.galleryList.replaceChildren(...items);
+    }
+    for (const button of els.galleryList.querySelectorAll("button")) {
+      button.disabled = Boolean(this._busy);
+    }
+  }
+
+  /** One pattern of the gallery. Its text goes in as text. */
+  _galleryItem(entry, at) {
+    const pattern = entry.pattern;
+    const make = (tag, className, text) => {
+      const element = document.createElement(tag);
+      if (className) element.className = className;
+      if (text) element.textContent = text;
+      return element;
+    };
+    const item = make("div", "item");
+    const about = make("div");
+    const meta = [entry.occasion, MODES[pattern.mode || 0]];
+    if (pattern.snow) meta.push("snow");
+    if (pattern.lightning) meta.push("lightning");
+    about.append(
+      make("div", "item-name", pattern.name),
+      make(
+        "div",
+        "item-meta",
+        meta.join(" \u00b7 ") + (entry.author ? ` \u00b7 by ${entry.author}` : "")
+      )
+    );
+    if (entry.description) about.append(make("div", "item-desc", entry.description));
+    const open = make("button", "btn small", "Open");
+    open.type = "button";
+    open.dataset.entry = String(at);
+    open.setAttribute("aria-label", `Open ${pattern.name}`);
+    const track = make("div", "track");
+    track.setAttribute("aria-hidden", "true");
+    const strip = make("div", "strip");
+    fillStrip(
+      strip,
+      pattern.colors.map((color, index) => ({ color, count: pattern.counts[index] }))
+    );
+    track.append(strip);
+    item.append(about, open, track);
+    return item;
+  }
+
+  _renderBackup() {
+    const els = this._els;
+    if (!els) return;
+    const backup = this._backupFor(this._entityId);
+    let text = "";
+    if (backup && backup.loading) text = "Reading the backup\u2026";
+    else if (backup && backup.error) text = `The backup could not be read: ${backup.error}`;
+    else if (backup && !backup.backedUp) text = "There is no backup of this controller yet.";
+    else if (backup) {
+      const when = this._when(backup);
+      text = when ? `Last backed up ${when}.` : "Backed up. The cloud does not say when.";
+    }
+    els.backupState.textContent = text;
+    const on = this._isOn();
+    const ready = this._reachable() && !this._busy && on;
+    els.backup.disabled = !ready || Boolean(backup && backup.loading);
+    els.restore.disabled = !ready || !(backup && backup.backedUp);
+    els.backupHint.textContent =
+      this._reachable() && !on
+        ? "Turn the lights on to back up or restore: the controller takes neither while it is off."
+        : "";
+  }
+
   _renderStatus() {
     const els = this._els;
     if (!els) return;
     const busy =
       this._busy || (this._liveRunning ? { text: "Showing the change on the lights." } : null);
-    const message = busy ? null : this._message;
+    // The question and the status line go by the part of the card they are
+    // about, and back under the pattern's actions when there is neither. A
+    // message about another part waits while a question is open.
+    const confirm = this._confirm;
+    const place =
+      (confirm && confirm.place) ||
+      (this._busy && this._busy.place) ||
+      (this._message && this._message.place) ||
+      "main";
+    const message = busy || !this._message || this._message.place !== place ? null : this._message;
+    const spot = this.shadowRoot.querySelector(`.spot[data-place="${place}"]`);
+    if (spot && els.feedback.parentNode !== spot) spot.append(els.feedback);
     els.spinner.hidden = !busy;
-    els.status.className = `status${message ? ` ${message.kind}` : ""}`;
+    els.status.className =
+      `status${message ? ` ${message.kind}` : ""}` + (busy || message ? "" : " idle");
     els.statusText.textContent = busy ? busy.text : message ? message.text : "";
   }
 }
@@ -1883,8 +2725,9 @@ if (!window.customCards.some((card) => card.type === CARD_TAG)) {
     type: CARD_TAG,
     name: CARD_NAME,
     description:
-      "Design patterns for Trimlight Edge lights: colors, bulbs for each," +
-      " an animation, brightness and speed. Show them, save them, delete them.",
+      "Design patterns for Trimlight Edge lights: colors, bulbs for each, an" +
+      " animation, brightness, speed, snow and lightning. Save them, share them," +
+      " and open patterns others have shared.",
     preview: false,
     documentationURL: "https://github.com/Michael-Civitillo/trimlight-edge-ha#-pattern-designer",
   });
