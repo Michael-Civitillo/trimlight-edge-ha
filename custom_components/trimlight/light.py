@@ -1788,7 +1788,7 @@ class TrimlightLight(
     async def async_show_pattern(self, **kwargs: Any) -> None:
         """Play a pattern built from the action's fields, without saving it.
 
-        The ``trimlight_edge.show_pattern`` action. The pattern is either a run of
+        The ``trimlight.show_pattern`` action. The pattern is either a run of
         colours with a number of bulbs for each, or one of the controller's
         built-in animations (see ``pattern.build_pattern``), and goes to the
         API's preview endpoint, so it takes up none of the controller's
@@ -1820,7 +1820,7 @@ class TrimlightLight(
     async def async_save_pattern(self, **kwargs: Any) -> None:
         """Save a pattern on the controller under a name, and show it.
 
-        The ``trimlight_edge.save_pattern`` action. It takes what ``show_pattern``
+        The ``trimlight.save_pattern`` action. It takes what ``show_pattern``
         takes and a name. The pattern is saved as one of the controller's
         effects, over the effect that has that name if there is one and as a
         new one if not, and is then shown: from there on it is an effect like
@@ -1873,7 +1873,7 @@ class TrimlightLight(
     async def async_delete_pattern(self, name: str) -> None:
         """Delete one of the effects saved on the controller, and see it gone.
 
-        The ``trimlight_edge.delete_pattern`` action. Any saved effect can be
+        The ``trimlight.delete_pattern`` action. Any saved effect can be
         named, whether it was saved from Home Assistant or in the Trimlight
         app, apart from the colour picker's own.
 
@@ -2166,7 +2166,7 @@ class TrimlightLight(
     async def async_get_patterns(self) -> ServiceResponse:
         """Describe the effects saved on the controller.
 
-        The ``trimlight_edge.get_patterns`` action, which answers with data and
+        The ``trimlight.get_patterns`` action, which answers with data and
         changes nothing. Each effect comes in the fields ``save_pattern``
         would take for it (see ``pattern.describe_effect``), so that the
         designer card can show it and save it again changed, with whether
@@ -2212,7 +2212,7 @@ class TrimlightLight(
     async def async_set_overlays(self, name: str, **kwargs: Any) -> None:
         """Set the snow and lightning the controller plays over a saved effect.
 
-        The ``trimlight_edge.set_overlays`` action. ``snow`` and ``lightning``
+        The ``trimlight.set_overlays`` action. ``snow`` and ``lightning``
         each turn theirs on or off, and one that is left out stays as the
         controller has it. Whenever the controller shows the effect, whether
         Home Assistant, its timer or the Trimlight app has it shown, what is
@@ -2422,7 +2422,7 @@ class TrimlightLight(
     async def async_create_backup(self) -> None:
         """Have Trimlight's cloud back this controller up, and see that it holds it.
 
-        The ``trimlight_edge.create_backup`` action. The cloud holds one
+        The ``trimlight.create_backup`` action. The cloud holds one
         backup of each controller (its API answers with one), so this one
         takes the place of the one before it. It is labelled with
         the time it is made (see ``backup.backup_label``), and the call
@@ -2506,7 +2506,7 @@ class TrimlightLight(
     async def async_restore_backup(self) -> None:
         """Put this controller back the way Trimlight's cloud has it backed up.
 
-        The ``trimlight_edge.restore_backup`` action, for the backup the
+        The ``trimlight.restore_backup`` action, for the backup the
         cloud holds (see ``async_create_backup``), whoever made it. What the
         backup has takes the place of what the controller holds now, so an
         effect saved since the backup was made can be gone.
@@ -2619,7 +2619,7 @@ class TrimlightLight(
     async def async_get_backup(self) -> ServiceResponse:
         """Describe the backup Trimlight's cloud holds for this controller.
 
-        The ``trimlight_edge.get_backup`` action, which answers with data and
+        The ``trimlight.get_backup`` action, which answers with data and
         changes nothing. Unlike ``get_patterns``, it asks the cloud. The time
         comes as Home Assistant reads it from the backup's label (see
         ``backup.backup_time``), and the label as it is, for one that was

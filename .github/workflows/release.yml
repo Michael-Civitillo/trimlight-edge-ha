@@ -5,7 +5,7 @@ on:
     branches:
       - main
     paths:
-      - "custom_components/trimlight_edge/manifest.json"
+      - "custom_components/trimlight/manifest.json"
 
 permissions:
   contents: read
@@ -40,7 +40,7 @@ jobs:
       - name: Get version from manifest
         id: version
         run: |
-          VERSION=$(jq -r '.version' custom_components/trimlight_edge/manifest.json)
+          VERSION=$(jq -r '.version' custom_components/trimlight/manifest.json)
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "tag=v$VERSION" >> $GITHUB_OUTPUT
 

@@ -41,7 +41,7 @@ from unittest.mock import patch
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.trimlight_edge.const import (
+from custom_components.trimlight.const import (
     CONF_CLIENT_ID,
     CONF_CLIENT_SECRET,
     DOMAIN,
@@ -1096,13 +1096,13 @@ async def _house(hass, controller: _Controller, *, answer_takes: float = ANSWER_
     for logger in loggers:
         logger.setLevel(logging.WARNING)
     with (
-        patch("custom_components.trimlight_edge.async_get_clientsession", return_value=cloud),
-        patch("custom_components.trimlight_edge.api.time", clock),
-        patch("custom_components.trimlight_edge.api.asyncio", _AsyncioOnTheClock(clock)),
-        patch("custom_components.trimlight_edge.coordinator.time", clock),
-        patch("custom_components.trimlight_edge.light.time", clock),
-        patch("custom_components.trimlight_edge.coordinator._pause", clock.sleep),
-        patch("custom_components.trimlight_edge.light._pause", clock.sleep),
+        patch("custom_components.trimlight.async_get_clientsession", return_value=cloud),
+        patch("custom_components.trimlight.api.time", clock),
+        patch("custom_components.trimlight.api.asyncio", _AsyncioOnTheClock(clock)),
+        patch("custom_components.trimlight.coordinator.time", clock),
+        patch("custom_components.trimlight.light.time", clock),
+        patch("custom_components.trimlight.coordinator._pause", clock.sleep),
+        patch("custom_components.trimlight.light._pause", clock.sleep),
     ):
         entry = MockConfigEntry(
             domain=DOMAIN,

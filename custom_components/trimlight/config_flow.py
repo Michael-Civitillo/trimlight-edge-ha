@@ -6,12 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import (
-    SOURCE_IMPORT,
-    ConfigEntry,
-    ConfigFlow,
-    ConfigFlowResult,
-)
+from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     TextSelector,
@@ -26,11 +21,6 @@ from .const import (
     CONF_CLIENT_SECRET,
     DOMAIN,
     ENTRY_TITLE,
-)
-from .takeover import (
-    async_legacy_entries,
-    async_legacy_entry_for,
-    legacy_title,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -78,11 +68,6 @@ class TrimlightConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Handle the initial step: collect clientId and clientSecret."""
-        # Someone who updated from before 2.0.0 is here for the setup they
-        # already have, so that is offered before the form.
-        if user_input is None and self._async_entries_to_move():
-            return await self.async_step_move()
-
         errors: dict[str, str] = {}
         # Values to put back in the form if it has to be shown again, so a
         # failed attempt doesn't send the user back to their password manager
@@ -129,90 +114,6 @@ class TrimlightConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    def _async_entries_to_move(self) -> list[ConfigEntry]:
-        """Return the 1.x entries the user can move here.
-
-        Not one whose account this integration already has an entry for, and
-        not one the user has disabled: moving it would switch it back on.
-        """
-        configured = {
-            entry.unique_id for entry in self._async_current_entries()
-        }
-        return [
-            entry
-            for entry in async_legacy_entries(self.hass)
-            if entry.disabled_by is None
-            and entry.data[CONF_CLIENT_ID] not in configured
-        ]
-
-    async def async_step_move(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Offer to move what a 1.x version set up, and do it on submit.
-
-        Reached by adding the integration by hand, which is how anyone who
-        went from 1.5.0 or older straight to 2.0.0 gets here: those versions
-        do not hand their entries over themselves.
-        """
-        entries = self._async_entries_to_move()
-        if not entries:
-            return await self.async_step_user()
-
-        if user_input is not None:
-            first, *others = entries
-            # A flow makes one entry. Each further account gets a flow of
-            # its own, which needs nothing from the user.
-            for other in others:
-                self.hass.async_create_task(
-                    self.hass.config_entries.flow.async_init(
-                        DOMAIN,
-                        context={"source": SOURCE_IMPORT},
-                        data=_credentials(other),
-                    ),
-                    f"{DOMAIN} move of a 1.x entry",
-                )
-            return await self.async_step_import(_credentials(first))
-
-        return self.async_show_form(
-            step_id="move",
-            description_placeholders={
-                "accounts": ", ".join(legacy_title(entry) for entry in entries)
-            },
-        )
-
-    async def async_step_import(
-        self, import_data: Mapping[str, Any]
-    ) -> ConfigFlowResult:
-        """Make an entry for an account a 1.x version set up.
-
-        1.6.0 starts this flow with an entry's Client ID and Client Secret
-        once it finds this integration installed, and the move step above
-        ends here too. Nothing is asked of the user and nothing is asked of
-        the cloud: the credentials were in use a moment ago, and an entry
-        made with ones the cloud has stopped taking asks for new ones the
-        way any entry does. Setting the new entry up is what takes the old
-        one over; see ``takeover.py``.
-        """
-        client_id = import_data[CONF_CLIENT_ID]
-        # raise_on_progress=False for the reason given in the user step: no
-        # second flow for the same account should end on a reason that has
-        # no text.
-        await self.async_set_unique_id(client_id, raise_on_progress=False)
-        self._abort_if_unique_id_configured()
-
-        old = async_legacy_entry_for(self.hass, client_id)
-        return self.async_create_entry(
-            title=(
-                legacy_title(old)
-                if old is not None
-                else ENTRY_TITLE.format(mask_id(client_id))
-            ),
-            data={
-                CONF_CLIENT_ID: client_id,
-                CONF_CLIENT_SECRET: import_data[CONF_CLIENT_SECRET],
-            },
-        )
-
     async def async_step_reauth(
         self, entry_data: Mapping[str, Any]
     ) -> ConfigFlowResult:
@@ -252,11 +153,3 @@ class TrimlightConfigFlow(ConfigFlow, domain=DOMAIN):
             },
             errors=errors,
         )
-
-
-def _credentials(entry: ConfigEntry) -> dict[str, str]:
-    """Return what the import step takes, from a 1.x entry."""
-    return {
-        CONF_CLIENT_ID: entry.data[CONF_CLIENT_ID],
-        CONF_CLIENT_SECRET: entry.data[CONF_CLIENT_SECRET],
-    }

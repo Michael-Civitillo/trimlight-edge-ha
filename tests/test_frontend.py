@@ -19,14 +19,14 @@ from homeassistant.components.http import StaticPathConfig
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.trimlight_edge import (
+from custom_components.trimlight import (
     CARD_FILE,
     CARD_URL,
     _async_serve_card,
     async_setup,
 )
-from custom_components.trimlight_edge import pattern as pattern_module
-from custom_components.trimlight_edge.const import (
+from custom_components.trimlight import pattern as pattern_module
+from custom_components.trimlight.const import (
     CONF_CLIENT_ID,
     CONF_CLIENT_SECRET,
     DOMAIN,
@@ -84,7 +84,7 @@ def _with_a_frontend(hass) -> AsyncMock:
 async def test_card_is_served_and_the_frontend_is_told_to_load_it(hass):
     """Nobody has to set up a dashboard resource for the card."""
     serve = _with_a_frontend(hass)
-    with patch("custom_components.trimlight_edge.add_extra_js_url") as load:
+    with patch("custom_components.trimlight.add_extra_js_url") as load:
         assert await async_setup(hass, {})
 
     serve.assert_awaited_once_with(
@@ -104,8 +104,8 @@ async def test_card_address_changes_with_the_file(hass, tmp_path):
         changed = tmp_path / "card.js"
         changed.write_text(content)
         with (
-            patch("custom_components.trimlight_edge.CARD_FILE", changed),
-            patch("custom_components.trimlight_edge.add_extra_js_url") as load,
+            patch("custom_components.trimlight.CARD_FILE", changed),
+            patch("custom_components.trimlight.add_extra_js_url") as load,
         ):
             await _async_serve_card(hass)
         urls.append(load.call_args.args[1])
@@ -129,7 +129,7 @@ async def test_home_assistant_without_a_frontend_is_set_up_all_the_same(
     hass.config.components.update(running)
     hass.http = MagicMock()
     hass.http.async_register_static_paths = AsyncMock()
-    with patch("custom_components.trimlight_edge.add_extra_js_url") as load:
+    with patch("custom_components.trimlight.add_extra_js_url") as load:
         assert await async_setup(hass, {})
 
     hass.http.async_register_static_paths.assert_not_awaited()
@@ -140,8 +140,8 @@ async def test_card_that_cannot_be_read_does_not_stop_the_lights(hass, tmp_path,
     """A file lost from the installation costs the card, not the integration."""
     serve = _with_a_frontend(hass)
     with (
-        patch("custom_components.trimlight_edge.CARD_FILE", tmp_path / "gone.js"),
-        patch("custom_components.trimlight_edge.add_extra_js_url") as load,
+        patch("custom_components.trimlight.CARD_FILE", tmp_path / "gone.js"),
+        patch("custom_components.trimlight.add_extra_js_url") as load,
     ):
         assert await async_setup(hass, {})
 
@@ -155,14 +155,14 @@ async def test_card_is_served_once_however_many_accounts_are_set_up(hass):
     """It belongs to the integration, not to an entry."""
     serve = _with_a_frontend(hass)
     with (
-        patch("custom_components.trimlight_edge.add_extra_js_url") as load,
-        patch("custom_components.trimlight_edge.TrimlightApi", return_value=MagicMock()),
+        patch("custom_components.trimlight.add_extra_js_url") as load,
+        patch("custom_components.trimlight.TrimlightApi", return_value=MagicMock()),
         patch(
-            "custom_components.trimlight_edge.async_get_clientsession",
+            "custom_components.trimlight.async_get_clientsession",
             return_value=MagicMock(),
         ),
         patch(
-            "custom_components.trimlight_edge.coordinator.TrimlightCoordinator"
+            "custom_components.trimlight.coordinator.TrimlightCoordinator"
             "._async_update_data",
             return_value={},
         ),
@@ -236,8 +236,9 @@ def test_card_calls_the_actions_by_their_names():
     for action in _list("ACTIONS"):
         assert re.search(rf"^{action}:$", services, re.MULTILINE), action
     # The domain is found, never written down: under another one the card
-    # would otherwise call actions that are not there.
-    assert not re.search(rf"""["'`]{DOMAIN}["'`]""", _CARD)
+    # would otherwise call actions that are not there. A pattern code starts
+    # with the key "trimlight", the code's own mark, which is left out here.
+    assert not re.search(rf"""["'`]{DOMAIN}["'`](?!:)""", _CARD)
     assert not re.search(r"""domain: ["'`](?!light["'`])""", _CARD)
 
 

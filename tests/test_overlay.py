@@ -2,7 +2,7 @@
 
 import pytest
 
-from custom_components.trimlight_edge.overlay import (
+from custom_components.trimlight.overlay import (
     overlays_on,
     read_overlays,
     with_overlays,

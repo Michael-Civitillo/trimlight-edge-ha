@@ -58,7 +58,7 @@ body:
         ```yaml
         logger:
           logs:
-            custom_components.trimlight_edge: debug
+            custom_components.trimlight: debug
         ```
         Then paste the relevant lines here.
       render: shell

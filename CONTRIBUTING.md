@@ -24,7 +24,7 @@ pytest tests/ -v
 
 With coverage:
 ```bash
-pytest tests/ --cov=custom_components/trimlight_edge --cov-report=term-missing
+pytest tests/ --cov=custom_components/trimlight --cov-report=term-missing
 ```
 
 ## Making Changes
@@ -32,7 +32,7 @@ pytest tests/ --cov=custom_components/trimlight_edge --cov-report=term-missing
 1. Fork the repo and create a branch: `git checkout -b feat/my-feature`
 2. Make your changes
 3. Run tests and ensure they pass
-4. Bump the `version` in `custom_components/trimlight_edge/manifest.json` if it's a user-facing change
+4. Bump the `version` in `custom_components/trimlight/manifest.json` if it's a user-facing change
 5. Add an entry to `CHANGELOG.md`
 6. Open a pull request — fill out the PR template
 
@@ -41,7 +41,7 @@ pytest tests/ --cov=custom_components/trimlight_edge --cov-report=term-missing
 Use the [bug report template](.github/ISSUE_TEMPLATE/bug_report.yml). Include:
 - Your HA version
 - Integration version
-- Relevant logs (enable debug logging: add `custom_components.trimlight_edge: debug` under `logger > logs` in `configuration.yaml`, or use **Enable debug logging** on the integration's page)
+- Relevant logs (enable debug logging: add `custom_components.trimlight: debug` under `logger > logs` in `configuration.yaml`, or use **Enable debug logging** on the integration's page)
 
 ## Requesting Features
 

@@ -1,14 +1,14 @@
 """What the pattern actions take, and what they send.
 
-``trimlight_edge.show_pattern`` plays a pattern on the strip straight from its
+``trimlight.show_pattern`` plays a pattern on the strip straight from its
 inputs, through the API's preview endpoint (API docs sections 10 and 11), so
 the pattern never has to be saved on the controller. A pattern is either a
 custom one, a run of colours with a number of bulbs for each that repeats
 along the strip, or one of the controller's built-in animations.
 
-``trimlight_edge.save_pattern`` takes the same fields and a name, and saves the
+``trimlight.save_pattern`` takes the same fields and a name, and saves the
 pattern on the controller as one of its effects (API docs section 12).
-``trimlight_edge.get_patterns`` goes the other way: it describes the effects a
+``trimlight.get_patterns`` goes the other way: it describes the effects a
 controller has saved in those same fields.
 
 Home Assistant checks each field against the action's schema before the call

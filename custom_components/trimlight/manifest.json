@@ -1,14 +1,14 @@
 {
-  "domain": "trimlight_edge",
+  "domain": "trimlight",
   "name": "Trimlight Edge",
   "after_dependencies": ["frontend", "http"],
   "codeowners": ["@Michael-Civitillo"],
   "config_flow": true,
-  "dependencies": ["repairs"],
+  "dependencies": [],
   "documentation": "https://github.com/Michael-Civitillo/trimlight-edge-ha",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/Michael-Civitillo/trimlight-edge-ha/issues",
   "requirements": [],
-  "version": "2.0.0"
+  "version": "1.7.0"
 }

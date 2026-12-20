@@ -28,6 +28,6 @@ ignore = [
     "S311",   # seeded random test data, not security
     "DTZ001", # naive datetimes are fine for pure schedule-math tests
 ]
-"custom_components/trimlight_edge/const.py" = [
+"custom_components/trimlight/const.py" = [
     "S105",   # CONF_CLIENT_SECRET is a config key name, not a secret
 ]

@@ -9,10 +9,6 @@
           "client_secret": "Client Secret"
         }
       },
-      "move": {
-        "title": "Move your Trimlight setup",
-        "description": "Home Assistant still has this integration's setup from before version 2.0: {accounts}.\n\nSubmit to move it here. Your lights keep their names, entity IDs, areas and history, and you won't be asked for the Client ID or Client Secret again."
-      },
       "reauth_confirm": {
         "title": "Re-authenticate Trimlight Edge",
         "description": "Trimlight rejected the stored credentials for Client ID {client_id}. Enter the current Client Secret.",
@@ -36,23 +32,6 @@
     "unparseable_device_data": {
       "title": "Trimlight cannot read the data stored on {device_name}",
       "description": "The Trimlight cloud reports that it cannot parse the data stored on **{device_name}** (API error 12006), so Home Assistant cannot load its effect list, brightness, or timer schedule. Turning the light on and off still works.\n\nThis comes from what is saved on the controller, not from Home Assistant. Users have fixed it by opening the Trimlight app and checking the device's saved effects for duplicates (two effects with the same name) or names with unusual characters or trailing spaces, then renaming or deleting those effects and re-syncing the device. Deleting the **{color_effect}** effect is safe: Home Assistant recreates it the next time you pick a color.\n\nThis issue clears itself once the device's data loads again."
-    },
-    "legacy_folder": {
-      "title": "Files from Trimlight Edge 1.x can be removed",
-      "fix_flow": {
-        "step": {
-          "confirm": {
-            "title": "Remove the files of Trimlight Edge 1.x",
-            "description": "Trimlight Edge 2.0 lives in a new folder, and your setup has moved to it. The folder of the old version is still there:\n\n`{folder}`\n\nNothing uses it any more, and while it exists Home Assistant's own Trimlight integration (for the Edge Pro) can't be used.\n\nSubmit to delete that folder. Home Assistant lets go of the old version the next time it restarts."
-          }
-        },
-        "error": {
-          "cannot_delete": "The folder could not be deleted. Delete it by hand, then restart Home Assistant."
-        },
-        "abort": {
-          "still_in_use": "An account is set up with version 1.x again, so its files are still in use and were not removed. To move that account over, go to Settings > Devices & services > Add integration and pick Trimlight Edge. This repair comes back once nothing uses the old files."
-        }
-      }
     }
   },
   "services": {

@@ -16,9 +16,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from custom_components.trimlight_edge import CARD_FILE
-from custom_components.trimlight_edge import pattern as pattern_module
-from custom_components.trimlight_edge.const import (
+from custom_components.trimlight import CARD_FILE
+from custom_components.trimlight import pattern as pattern_module
+from custom_components.trimlight.const import (
     HA_COLOR_EFFECT_NAME,
     PATTERN_DEFAULT_SPEED,
     PATTERN_MAX_COLORS,

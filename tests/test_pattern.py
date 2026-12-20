@@ -1,6 +1,6 @@
 """Tests for what the pattern actions take, and what they send.
 
-``trimlight_edge.show_pattern`` first, which the others are built on: a pattern to
+``trimlight.show_pattern`` first, which the others are built on: a pattern to
 save is described by the same fields and a name, and a saved effect is
 described back in them.
 """
@@ -14,7 +14,7 @@ import yaml
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 
-from custom_components.trimlight_edge.const import (
+from custom_components.trimlight.const import (
     EFFECT_CATEGORY_BUILTIN,
     EFFECT_CATEGORY_CUSTOM,
     PATTERN_DEFAULT_PIXEL_LEN,
@@ -35,7 +35,7 @@ from custom_components.trimlight_edge.const import (
     SERVICE_SET_OVERLAYS,
     SERVICE_SHOW_PATTERN,
 )
-from custom_components.trimlight_edge.pattern import (
+from custom_components.trimlight.pattern import (
     DELETE_PATTERN_SCHEMA,
     SAVE_PATTERN_SCHEMA,
     SET_OVERLAYS_SCHEMA,
@@ -47,7 +47,7 @@ from custom_components.trimlight_edge.pattern import (
     pattern_name,
 )
 
-_INTEGRATION = Path(__file__).parent.parent / "custom_components" / "trimlight_edge"
+_INTEGRATION = Path(__file__).parent.parent / "custom_components" / "trimlight"
 
 # The schemas the way Home Assistant applies them to a call of each action.
 _SCHEMA = cv.make_entity_service_schema(SHOW_PATTERN_SCHEMA)
@@ -776,7 +776,7 @@ def test_services_yaml_describes_the_fields_each_action_takes():
     for name, schema in _ACTIONS.items():
         action = services[name]
         assert action["target"] == {
-            "entity": {"integration": "trimlight_edge", "domain": "light"}
+            "entity": {"integration": "trimlight", "domain": "light"}
         }
         fields = action.get("fields", {})
         assert set(fields) == _schema_fields(schema)

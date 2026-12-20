@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import aiohttp
 import pytest
 
-from custom_components.trimlight_edge.api import (
+from custom_components.trimlight.api import (
     TrimlightApi,
     TrimlightApiError,
     TrimlightAuthError,
@@ -34,7 +34,7 @@ def _no_sleep():
     Yields the mock so tests can assert on the delays that would have been
     slept — otherwise the backoff/spacing logic would be entirely unverified.
     """
-    with patch("custom_components.trimlight_edge.api.asyncio.sleep", AsyncMock()) as mock:
+    with patch("custom_components.trimlight.api.asyncio.sleep", AsyncMock()) as mock:
         yield mock
 
 
@@ -315,7 +315,7 @@ class TestRequest:
         mock_resp = _mock_response({"code": 0, "desc": "success"})
         api._session.request = AsyncMock(return_value=mock_resp)
 
-        with caplog.at_level(logging.DEBUG, logger="custom_components.trimlight_edge.api"):
+        with caplog.at_level(logging.DEBUG, logger="custom_components.trimlight.api"):
             await api.view_effect("device_123", 7)
 
         assert "/v1/oauth/resources/device/effect/view" in caplog.text
@@ -364,7 +364,7 @@ class TestCurrentDate:
         # 2026-06-14 is a Sunday — API expects SUNDAY=1.
         fake_now = datetime(2026, 6, 14, 10, 30, 5)
         with patch(
-            "custom_components.trimlight_edge.api.dt_util.now", return_value=fake_now
+            "custom_components.trimlight.api.dt_util.now", return_value=fake_now
         ):
             result = TrimlightApi._current_date()
 
@@ -382,7 +382,7 @@ class TestCurrentDate:
         # 2026-06-13 is a Saturday — API expects SATURDAY=7.
         fake_now = datetime(2026, 6, 13)
         with patch(
-            "custom_components.trimlight_edge.api.dt_util.now", return_value=fake_now
+            "custom_components.trimlight.api.dt_util.now", return_value=fake_now
         ):
             assert TrimlightApi._current_date()["weekday"] == 7
 
@@ -390,7 +390,7 @@ class TestCurrentDate:
         # 2026-06-15 is a Monday — API expects MONDAY=2.
         fake_now = datetime(2026, 6, 15)
         with patch(
-            "custom_components.trimlight_edge.api.dt_util.now", return_value=fake_now
+            "custom_components.trimlight.api.dt_util.now", return_value=fake_now
         ):
             assert TrimlightApi._current_date()["weekday"] == 2
 

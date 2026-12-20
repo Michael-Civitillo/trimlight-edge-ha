@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from custom_components.trimlight_edge.api import TrimlightApi
-from custom_components.trimlight_edge.const import CONF_CLIENT_ID, CONF_CLIENT_SECRET
+from custom_components.trimlight.api import TrimlightApi
+from custom_components.trimlight.const import CONF_CLIENT_ID, CONF_CLIENT_SECRET
 
 MOCK_DEVICE_ID = "device_abc123"
 MOCK_DEVICE_NAME = "Front House"
@@ -141,7 +141,7 @@ def pauses():
         waited.append(("poll", seconds))
 
     with (
-        patch("custom_components.trimlight_edge.light._pause", light_pause),
-        patch("custom_components.trimlight_edge.coordinator._pause", poll_pause),
+        patch("custom_components.trimlight.light._pause", light_pause),
+        patch("custom_components.trimlight.coordinator._pause", poll_pause),
     ):
         yield waited

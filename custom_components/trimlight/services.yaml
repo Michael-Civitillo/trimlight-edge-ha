@@ -1,7 +1,7 @@
 show_pattern:
   target:
     entity:
-      integration: trimlight_edge
+      integration: trimlight
       domain: light
   fields:
     colors: &pattern_colors
@@ -67,7 +67,7 @@ show_pattern:
 save_pattern:
   target:
     entity:
-      integration: trimlight_edge
+      integration: trimlight
       domain: light
   fields:
     name:
@@ -87,7 +87,7 @@ save_pattern:
 delete_pattern:
   target:
     entity:
-      integration: trimlight_edge
+      integration: trimlight
       domain: light
   fields:
     name:
@@ -99,13 +99,13 @@ delete_pattern:
 get_patterns:
   target:
     entity:
-      integration: trimlight_edge
+      integration: trimlight
       domain: light
 
 set_overlays:
   target:
     entity:
-      integration: trimlight_edge
+      integration: trimlight
       domain: light
   fields:
     name:
@@ -123,17 +123,17 @@ set_overlays:
 create_backup:
   target:
     entity:
-      integration: trimlight_edge
+      integration: trimlight
       domain: light
 
 restore_backup:
   target:
     entity:
-      integration: trimlight_edge
+      integration: trimlight
       domain: light
 
 get_backup:
   target:
     entity:
-      integration: trimlight_edge
+      integration: trimlight
       domain: light

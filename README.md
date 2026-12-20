@@ -17,12 +17,12 @@ This connects to the Trimlight cloud API and exposes each of your controllers as
 - 🎨 **Color picker** — pick any color and it applies as a solid static effect
 - 🔆 Adjust **brightness**
 - 🌈 Switch between any **effects saved on the device** (up to 60)
-- 🎆 **Play a pattern without saving it** — your own colors, or any of the controller's 180 built-in animations, with the [`trimlight_edge.show_pattern`](#-play-a-pattern-without-saving-it) action
+- 🎆 **Play a pattern without saving it** — your own colors, or any of the controller's 180 built-in animations, with the [`trimlight.show_pattern`](#-play-a-pattern-without-saving-it) action
 - 🖌️ **Design your own patterns on a dashboard** — the [Pattern Designer card](#-pattern-designer) does what the pattern screen of the Trimlight app does: colors, bulbs for each, an animation, brightness and speed. Try a pattern on the lights, save it on the controller, delete it
-- ❄️ **Snow and lightning** — have the controller play its snow or lightning effect over any saved effect, from the card or the [`trimlight_edge.set_overlays`](#-snow-lightning-and-backups-from-automations) action
+- ❄️ **Snow and lightning** — have the controller play its snow or lightning effect over any saved effect, from the card or the [`trimlight.set_overlays`](#-snow-lightning-and-backups-from-automations) action
 - 🤝 **Share patterns** — send one to a friend as a short code, or open patterns other owners have shared in the [pattern gallery](patterns/README.md), right from the card
 - 🗄️ **Back up and restore the controller** through Trimlight's cloud, from the card or from automations
-- 💾 **Save and delete effects from automations** with the [`trimlight_edge.save_pattern` and `trimlight_edge.delete_pattern`](#-save-and-delete-patterns-from-automations) actions
+- 💾 **Save and delete effects from automations** with the [`trimlight.save_pattern` and `trimlight.delete_pattern`](#-save-and-delete-patterns-from-automations) actions
 - 🔍 All your devices show up automatically — no manual configuration per device
 - ⚡ Lights show as unavailable in HA when the controller goes offline
 
@@ -54,12 +54,14 @@ This integration is available in the HACS default repository — no custom repo 
 2. Search **Trimlight Edge** → **Download**
 3. Restart Home Assistant
 
+On Home Assistant 2026.11 and newer, HACS is built in as the **Marketplace**: search for **Trimlight Edge** there.
+
 ### Manual
 
 1. Download the [latest release](https://github.com/Michael-Civitillo/trimlight-edge-ha/releases/latest)
-2. Copy the `custom_components/trimlight_edge` folder into your HA config:
+2. Copy the `custom_components/trimlight` folder into your HA config:
    ```
-   config/custom_components/trimlight_edge/
+   config/custom_components/trimlight/
    ```
 3. Restart Home Assistant
 
@@ -74,24 +76,15 @@ This integration is available in the HACS default repository — no custom repo 
 
 ---
 
-## 🚚 Upgrading from 1.x to 2.0
+## 🏠 Home Assistant's Built-in Trimlight Integration
 
-Version 2.0 changes this integration's internal name (its domain) from `trimlight` to `trimlight_edge`. Home Assistant 2026.12 added a built-in **Trimlight** integration under the old name. It's for the Edge Pro and talks to the controller over your local network, so it isn't this one, which is for the Edge and goes through Trimlight's cloud. With both on the same name, Home Assistant labelled this one "Custom integration that replaces a Core component", and the built-in one couldn't be used while this one was installed.
+Home Assistant 2026.12 added a built-in **Trimlight** integration. It's for the Edge Pro and talks to the controller over your local network, so it isn't this one, which is for the Edge and goes through Trimlight's cloud. Both go by the same internal name, `trimlight`, and Home Assistant runs one integration per name: while Trimlight Edge is installed, it runs in place of the built-in one. So on Home Assistant 2026.12 and newer:
 
-Your lights keep their names, entity IDs, areas and history, and you aren't asked for your Client ID or Client Secret again. HACS installs 2.0 next to the old version instead of over it, so how the move happens depends on the version you update from:
+- Home Assistant labels Trimlight Edge **"Custom integration that replaces a Core component"**. That's expected.
+- The built-in Trimlight integration can't be used while Trimlight Edge is installed.
+- Installing Trimlight Edge from the Marketplace asks you to confirm that it replaces the built-in integration. Updates don't ask.
 
-- **From 1.6.0:** update in HACS and restart Home Assistant. Shortly after it has started, the old version hands your setup to the new one. The move itself needs nothing from you.
-- **From 1.5.0 or older:** update in HACS and restart Home Assistant, then go to **Settings → Devices & Services → Add Integration** and pick **Trimlight Edge**. It offers to move your setup; submit. Until the old files are gone, that list can show Trimlight Edge twice. If you're asked for a Client ID, you picked the old one: close it and pick the other.
-
-Then, either way:
-
-1. **Remove the old files.** HACS leaves the old version's folder, `custom_components/trimlight`, behind. **Settings → Repairs** shows *Files from Trimlight Edge 1.x can be removed*; submit it and the folder is deleted for you. Restart Home Assistant when it suits you. Until the folder is gone and Home Assistant has restarted, the built-in Trimlight integration still can't be used. The repair appears once nothing is set up with the old version any more. An entry you had disabled is left where it is, and the repair waits for it: enable it to have it moved (coming from 1.5.0 or older, then add Trimlight Edge as above), or delete it.
-2. **Rename the action.** `trimlight.show_pattern` is now `trimlight_edge.show_pattern`. Automations and scripts that use it need that one edit. The old name stops working with the move.
-3. **Debug logging,** if you set it up in `configuration.yaml`: `custom_components.trimlight` is now `custom_components.trimlight_edge`.
-
-If HACS can't download 2.0 and the message mentions `custom_components/trimlight/manifest.json`, restart Home Assistant and update again.
-
-Once you're on 2.0, the new [Pattern Designer](#-pattern-designer) card is under **Add card** on your dashboards. Reload the browser tab, or close and reopen the Home Assistant app, if it isn't there yet.
+Version 1.6.0 said this integration would move to a new internal name, `trimlight_edge`, so the two could run side by side. That's off: Home Assistant's Marketplace won't update an integration to a new name, so everyone would have had to set their lights up again. The name stays `trimlight`, and so do the actions, such as `trimlight.show_pattern`.
 
 ---
 
@@ -177,12 +170,12 @@ Good to know:
 
 ## 🎆 Play a Pattern Without Saving It
 
-The `trimlight_edge.show_pattern` action plays a pattern on a light straight from the values you give it. Nothing is saved on the controller, so it takes up none of the 60 effect slots, and any of the controller's 180 built-in animations can be played without saving it as an effect first. You'll find the action in the automation editor and under **Developer Tools → Actions**.
+The `trimlight.show_pattern` action plays a pattern on a light straight from the values you give it. Nothing is saved on the controller, so it takes up none of the 60 effect slots, and any of the controller's 180 built-in animations can be played without saving it as an effect first. You'll find the action in the automation editor and under **Developer Tools → Actions**.
 
 A pattern of your own is a run of colors, with a number of bulbs for each, that repeats along the strip:
 
 ```yaml
-action: trimlight_edge.show_pattern
+action: trimlight.show_pattern
 target:
   entity_id: light.front_house
 data:
@@ -196,7 +189,7 @@ data:
 Or play one of the built-in animations by its number:
 
 ```yaml
-action: trimlight_edge.show_pattern
+action: trimlight.show_pattern
 target:
   entity_id: light.front_house
 data:
@@ -302,12 +295,12 @@ Good to know:
 
 ## 💾 Save and Delete Patterns From Automations
 
-The designer card works through three actions, and automations and scripts can use them too. They are under **Developer Tools → Actions**, next to `trimlight_edge.show_pattern`.
+The designer card works through three actions, and automations and scripts can use them too. They are under **Developer Tools → Actions**, next to `trimlight.show_pattern`.
 
-**`trimlight_edge.save_pattern`** saves a pattern on the controller as one of its effects, and shows it. It takes a `name` and the fields [`trimlight_edge.show_pattern`](#-play-a-pattern-without-saving-it) takes:
+**`trimlight.save_pattern`** saves a pattern on the controller as one of its effects, and shows it. It takes a `name` and the fields [`trimlight.show_pattern`](#-play-a-pattern-without-saving-it) takes:
 
 ```yaml
-action: trimlight_edge.save_pattern
+action: trimlight.save_pattern
 target:
   entity_id: light.front_house
 data:
@@ -319,20 +312,20 @@ data:
   brightness: 200
 ```
 
-**`trimlight_edge.delete_pattern`** deletes a saved effect by its name:
+**`trimlight.delete_pattern`** deletes a saved effect by its name:
 
 ```yaml
-action: trimlight_edge.delete_pattern
+action: trimlight.delete_pattern
 target:
   entity_id: light.front_house
 data:
   name: Game Day
 ```
 
-**`trimlight_edge.get_patterns`** changes nothing. It answers with the effects saved on the controller, each in the fields `save_pattern` takes, so a script can read one, change it and save it again:
+**`trimlight.get_patterns`** changes nothing. It answers with the effects saved on the controller, each in the fields `save_pattern` takes, so a script can read one, change it and save it again:
 
 ```yaml
-action: trimlight_edge.get_patterns
+action: trimlight.get_patterns
 target:
   entity_id: light.front_house
 response_variable: saved
@@ -362,17 +355,17 @@ Good to know:
 
 - **Saving under a name the controller already has replaces that effect**, so saving a pattern again changes the one effect. Upper and lower case count as the same name. A new name takes up to 16 letters, digits, spaces and apostrophes. The name of an effect the controller already has is taken as it is, so an effect that was named in the Trimlight app can be saved over.
 - **A save is refused when it can't be done safely**, with a message that says why: the name is "HA Color", which the color picker keeps for itself; the controller already holds 60 effects and the name is a new one; the effect with that name is of the other kind (a built-in animation isn't saved over a pattern of colors, or the other way round, so delete it first); or the controller's list of effects can't be relied on at that moment.
-- **Saving shows the pattern too.** For a light that is off, or on its Trimlight timer, that takes ten to twenty seconds, as for `trimlight_edge.show_pattern`.
-- **A delete is sent only to a light that is on**, and never for the effect the lights are showing, for one that a timer or the rotation on the controller uses, or for one with snow or lightning on it (turn those off first with [`trimlight_edge.set_overlays`](#-snow-lightning-and-backups-from-automations)). HA then reads the controller's list until the effect is gone from it, which takes ten to twenty seconds. If the controller still lists the effect, the action fails and says so.
+- **Saving shows the pattern too.** For a light that is off, or on its Trimlight timer, that takes ten to twenty seconds, as for `trimlight.show_pattern`.
+- **A delete is sent only to a light that is on**, and never for the effect the lights are showing, for one that a timer or the rotation on the controller uses, or for one with snow or lightning on it (turn those off first with [`trimlight.set_overlays`](#-snow-lightning-and-backups-from-automations)). HA then reads the controller's list until the effect is gone from it, which takes ten to twenty seconds. If the controller still lists the effect, the action fails and says so.
 
 ---
 
 ## ❄ Snow, Lightning and Backups From Automations
 
-**`trimlight_edge.set_overlays`** turns snow or lightning on or off over a saved effect. Leave one out and it stays as it is:
+**`trimlight.set_overlays`** turns snow or lightning on or off over a saved effect. Leave one out and it stays as it is:
 
 ```yaml
-action: trimlight_edge.set_overlays
+action: trimlight.set_overlays
 target:
   entity_id: light.front_house
 data:
@@ -381,18 +374,18 @@ data:
   lightning: false
 ```
 
-**`trimlight_edge.create_backup`** has Trimlight's cloud back the controller up, and **`trimlight_edge.restore_backup`** puts it back the way the backup has it:
+**`trimlight.create_backup`** has Trimlight's cloud back the controller up, and **`trimlight.restore_backup`** puts it back the way the backup has it:
 
 ```yaml
-action: trimlight_edge.create_backup
+action: trimlight.create_backup
 target:
   entity_id: light.front_house
 ```
 
-**`trimlight_edge.get_backup`** changes nothing. It answers with whether there is a backup, and when it was made:
+**`trimlight.get_backup`** changes nothing. It answers with whether there is a backup, and when it was made:
 
 ```yaml
-action: trimlight_edge.get_backup
+action: trimlight.get_backup
 target:
   entity_id: light.front_house
 response_variable: backup
@@ -408,7 +401,7 @@ light.front_house:
 Good to know:
 
 - **The lights have to be on** for snow and lightning, a backup or a restore: a controller that is off doesn't act on them.
-- **Name the effect as the light's effect list has it**, the same as for `trimlight_edge.delete_pattern`.
+- **Name the effect as the light's effect list has it**, the same as for `trimlight.delete_pattern`.
 - **Snow and lightning take ten to twenty seconds.** HA sends them, then reads the controller's report until they show there, so the action fails if the controller didn't take them. The controller keeps one list of them for all its effects, and HA sends it back with every other effect's snow and lightning as they were.
 - **A backup is labelled with the time it was made**, in your Home Assistant's time zone when it's one the API takes (the North American ones, Hawaii to Eastern), and in US Eastern time otherwise. It's the same moment either way. A backup replaces the one the cloud had.
 - **Restoring takes ten to twenty seconds,** and patterns saved since the backup was made are lost. HA then reads the controller's effects fresh, and nothing can be saved on it until it has.
@@ -499,7 +492,7 @@ python3 trimlight_lab.py --quick
 
 It needs Python 3.9 or newer and nothing else, and asks for your Client ID and Client Secret (they are never written to disk). The quick run takes two to three hours; the lights switch on and off throughout, and the integration should be disabled meanwhile so its polling stays out of the results. When it ends it puts back what it changed, names anything it couldn't, and leaves a zip of its records you can attach to an issue.
 
-[`scripts/trimlight_preview_probe.py`](scripts/trimlight_preview_probe.py) does the same for `trimlight_edge.show_pattern`, whose behaviour was measured with it: about 25 minutes, run the same way, on what your controller does with a pattern that isn't saved.
+[`scripts/trimlight_preview_probe.py`](scripts/trimlight_preview_probe.py) does the same for `trimlight.show_pattern`, whose behaviour was measured with it: about 25 minutes, run the same way, on what your controller does with a pattern that isn't saved.
 
 ---
 
