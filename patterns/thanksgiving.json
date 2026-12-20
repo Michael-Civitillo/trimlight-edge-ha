@@ -1,0 +1,20 @@
+{
+  "name": "THANKSGIVING",
+  "author": "Michael-Civitillo",
+  "occasion": "Thanksgiving",
+  "description": "Warm harvest oranges and reds.",
+  "pattern": {
+    "colors": [
+      "#FF2800",
+      "#DC6414",
+      "#FF0000"
+    ],
+    "counts": [
+      3,
+      2,
+      1
+    ],
+    "mode": 0,
+    "speed": 127
+  }
+}

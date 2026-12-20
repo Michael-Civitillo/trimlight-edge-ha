@@ -1,0 +1,20 @@
+{
+  "name": "VALENTINE'S",
+  "author": "Michael-Civitillo",
+  "occasion": "Valentine's Day",
+  "description": "Pink and red, with a touch of white.",
+  "pattern": {
+    "colors": [
+      "#FF0078",
+      "#FF0000",
+      "#FFFFFF"
+    ],
+    "counts": [
+      3,
+      3,
+      1
+    ],
+    "mode": 0,
+    "speed": 127
+  }
+}

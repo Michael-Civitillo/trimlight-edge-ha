@@ -1,0 +1,26 @@
+{
+  "name": "PRIDE",
+  "author": "Michael-Civitillo",
+  "occasion": "Pride",
+  "description": "The six colors of the rainbow flag, chasing along.",
+  "pattern": {
+    "colors": [
+      "#FF0000",
+      "#FF2800",
+      "#FFFF00",
+      "#00FF00",
+      "#0000FF",
+      "#7800FF"
+    ],
+    "counts": [
+      3,
+      3,
+      3,
+      3,
+      3,
+      3
+    ],
+    "mode": 1,
+    "speed": 100
+  }
+}

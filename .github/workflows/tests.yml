@@ -23,14 +23,20 @@ jobs:
         run: pip install ruff==0.15.8
 
       - name: Run ruff
-        run: ruff check custom_components tests
+        run: ruff check custom_components tests scripts/gallery.py
 
   tests:
     name: Run tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
+        # The oldest Home Assistant the tests run on, and the newest.
         python-version: ["3.12", "3.13"]
+        requirements: [requirements_test.txt]
+        include:
+          - python-version: "3.14"
+            requirements: requirements_test_current.txt
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -41,7 +47,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: pip install -r requirements_test.txt
+        run: pip install -r ${{ matrix.requirements }}
 
       - name: Run tests
         run: pytest tests/ -v --cov=custom_components/trimlight --cov-report=xml

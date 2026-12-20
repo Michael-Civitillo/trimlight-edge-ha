@@ -25,6 +25,7 @@ ignore = [
     "S101",   # asserts are the point of tests
     "S105",   # hardcoded test credentials
     "S106",
+    "S311",   # seeded random test data, not security
     "DTZ001", # naive datetimes are fine for pure schedule-math tests
 ]
 "custom_components/trimlight/const.py" = [

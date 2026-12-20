@@ -1,0 +1,22 @@
+{
+  "name": "EASTER",
+  "author": "Michael-Civitillo",
+  "occasion": "Easter",
+  "description": "Soft spring colors: pink, yellow, aqua and violet.",
+  "pattern": {
+    "colors": [
+      "#FF0078",
+      "#FFFF00",
+      "#00FFFF",
+      "#7800FF"
+    ],
+    "counts": [
+      2,
+      2,
+      2,
+      2
+    ],
+    "mode": 0,
+    "speed": 127
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "NEW YEAR'S EVE",
+  "author": "Michael-Civitillo",
+  "occasion": "New Year",
+  "description": "White and gold that twinkle like stars.",
+  "pattern": {
+    "colors": [
+      "#FFFFFF",
+      "#DC6414"
+    ],
+    "counts": [
+      2,
+      2
+    ],
+    "mode": 5,
+    "speed": 160
+  }
+}

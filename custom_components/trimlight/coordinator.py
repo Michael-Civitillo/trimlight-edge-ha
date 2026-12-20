@@ -92,6 +92,20 @@ class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # command sequence is under way for which a request for a report
         # would disturb.
         self._left_alone_until: dict[str, float] = {}
+        # One poll at a time. The polls Home Assistant schedules never
+        # overlap, but a light also asks for one of its own to see a delete
+        # carried out (``async_refresh``), and that can fall in the middle of
+        # a scheduled one. Two at once would ask each controller to report
+        # twice over, and lose track of which have been asked.
+        self._poll_lock = asyncio.Lock()
+        # One light's commands at a time, of all the account's lights. A
+        # command sequence keeps the poll away from every controller while
+        # it runs (see ``leave_alone``), so the reports another light's
+        # sequence checks its commands by would not come while it does.
+        # Home Assistant only has the actions on an account's lights wait
+        # for each other (PARALLEL_UPDATES) from 2026.5 on, and never a
+        # turn-on's second try, which runs on its own.
+        self.command_lock = asyncio.Lock()
 
     def seconds_since_asked(self, device_id: str) -> float | None:
         """Return how long ago a device was last asked to report, if ever.
@@ -100,10 +114,18 @@ class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         then about to go out, and a command sent to the device now would have
         it straight behind it, or in between itself and the next command.
         """
-        if self._poll_under_way and device_id not in self._asked_this_poll:
+        if self.is_about_to_ask(device_id):
             return 0.0
         asked_at = self._asked_at.get(device_id)
         return None if asked_at is None else time.monotonic() - asked_at
+
+    def is_about_to_ask(self, device_id: str) -> bool:
+        """Return True while a poll is under way that has yet to ask a device.
+
+        Its request to report is then still to come, and would land straight
+        behind a command sent to the device now.
+        """
+        return self._poll_under_way and device_id not in self._asked_this_poll
 
     def leave_alone(self, device_id: str, seconds: float) -> None:
         """Keep the poll away for the next ``seconds``, for a device's sake.
@@ -225,21 +247,24 @@ class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch data from the Trimlight API."""
-        if self.data and self._poll_is_held_off():
-            # A command sequence is under way that a request for a report
-            # would disturb. The data stays as the last poll left it, the
-            # stamps on it included, so nothing takes it for news.
-            _LOGGER.debug("In the middle of a command sequence; skipping this poll")
-            return self.data
+        async with self._poll_lock:
+            if self.data and self._poll_is_held_off():
+                # A command sequence is under way that a request for a report
+                # would disturb. The data stays as the last poll left it, the
+                # stamps on it included, so nothing takes it for news.
+                _LOGGER.debug(
+                    "In the middle of a command sequence; skipping this poll"
+                )
+                return self.data
 
-        # From here until each device has been asked, a command sequence that
-        # must not have a request for a report near it holds back.
-        self._poll_under_way = True
-        try:
-            return await self._poll()
-        finally:
-            self._poll_under_way = False
-            self._asked_this_poll.clear()
+            # From here until each device has been asked, a command sequence
+            # that must not have a request for a report near it holds back.
+            self._poll_under_way = True
+            try:
+                return await self._poll()
+            finally:
+                self._poll_under_way = False
+                self._asked_this_poll.clear()
 
     async def _poll(self) -> dict[str, Any]:
         """Ask every device to report and fetch what the cloud then holds."""

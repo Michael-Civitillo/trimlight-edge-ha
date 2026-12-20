@@ -1,13 +1,12 @@
 """Constants for the Trimlight Edge integration."""
 
+# Home Assistant 2026.12 ships an integration of its own under this domain,
+# for the Edge Pro over the local network, and runs this one in its place while
+# this one is installed. The domain stays all the same: the Marketplace, which
+# took over from HACS in Home Assistant 2026.11, refuses to update an
+# integration to another domain, so a new one would have had everyone set
+# their lights up again.
 DOMAIN = "trimlight"
-
-# The domain this integration moves to in 2.0.0. Home Assistant 2026.12 ships
-# an integration of its own under ``trimlight`` (for the Edge Pro, over the
-# local network), so this one has to give the name up. An installed 2.0.0 is
-# found by this domain and handed each entry's credentials; see
-# ``_async_hand_over`` in ``__init__.py``.
-SUCCESSOR_DOMAIN = "trimlight_edge"
 
 CONF_CLIENT_ID = "client_id"
 CONF_CLIENT_SECRET = "client_secret"
@@ -88,6 +87,20 @@ EFFECT_MODE_STATIC = 0
 # The ``trimlight.show_pattern`` action and its fields. The brightness field
 # is the light platform's own ``brightness``.
 SERVICE_SHOW_PATTERN = "show_pattern"
+# The actions the pattern designer card is built on. ``save_pattern`` takes
+# what ``show_pattern`` takes, and a name to save it under.
+SERVICE_SAVE_PATTERN = "save_pattern"
+SERVICE_DELETE_PATTERN = "delete_pattern"
+SERVICE_GET_PATTERNS = "get_patterns"
+# Snow and lightning played over a saved effect, and the backup of a
+# controller that Trimlight's cloud keeps.
+SERVICE_SET_OVERLAYS = "set_overlays"
+SERVICE_CREATE_BACKUP = "create_backup"
+SERVICE_RESTORE_BACKUP = "restore_backup"
+SERVICE_GET_BACKUP = "get_backup"
+ATTR_NAME = "name"
+ATTR_SNOW = "snow"
+ATTR_LIGHTNING = "lightning"
 ATTR_COLORS = "colors"
 ATTR_COUNTS = "counts"
 ATTR_MODE = "mode"
@@ -110,3 +123,28 @@ PATTERN_MAX_PIXEL_LEN = 90
 # slot is saved with, and the pixel length of the API docs' own example.
 PATTERN_DEFAULT_SPEED = 127
 PATTERN_DEFAULT_PIXEL_LEN = 10
+# What stands in a pattern's ``colors`` for a section the pattern passes by:
+# that many bulbs stay off whatever the pattern does. It is the dot with the
+# "X" in the Trimlight app, which Trimlight's user guide calls zoning ("will
+# allow all diodes in that sequence address to be permanently shut off during
+# the use of this pattern"), and the ``disable`` flag of a pixel entry in the
+# API ("Custom pixel disable").
+PATTERN_SKIP = "skip"
+
+# How many effects a controller keeps (API docs section 12: "Up to 60 effects
+# can be saved").
+PATTERN_MAX_SAVED = 60
+
+# What a controller can play over a saved effect, by the ``overlayType`` the
+# API gives it (API docs section 4.10, "Overlay effect fields details").
+OVERLAY_LIGHTNING = 0
+OVERLAY_SNOW = 1
+# The longest name Home Assistant saves a pattern under. Nothing documents
+# what a controller takes. A name it cut short would come back in its list as
+# a different one, and saving the pattern again would then leave two effects
+# with the same name, which is one of the things that stops Trimlight's cloud
+# reading a controller at all (API error 12006). So this is the length of the
+# longest effect name this integration has been built and tested against,
+# "INDEPENDENCE DAY", and no longer. Raise it once a longer name has been
+# seen to come back whole from a controller.
+PATTERN_NAME_MAX_LENGTH = 16

@@ -88,6 +88,8 @@ MOCK_DEVICE_DETAIL = {
     "combinedEffect": {"effectIds": [], "interval": 5},
     "daily": [],
     "calendar": [],
+    # Snow and lightning played over saved effects (API docs section 4.10).
+    "overlayEffects": [],
 }
 
 MOCK_COORDINATOR_DATA = {
@@ -106,6 +108,11 @@ def mock_api():
     api.view_effect = AsyncMock(return_value=None)
     api.preview_effect = AsyncMock(return_value=None)
     api.save_effect = AsyncMock(return_value={"id": 99})
+    api.delete_effect = AsyncMock(return_value=None)
+    api.set_overlays = AsyncMock(return_value=None)
+    api.create_backup = AsyncMock(return_value=None)
+    api.get_backup = AsyncMock(return_value=None)
+    api.restore_backup = AsyncMock(return_value=None)
     return api
 
 

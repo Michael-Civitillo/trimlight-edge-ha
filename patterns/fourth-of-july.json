@@ -1,0 +1,20 @@
+{
+  "name": "FOURTH OF JULY",
+  "author": "Michael-Civitillo",
+  "occasion": "Independence Day",
+  "description": "Red, white and blue in a slow wave.",
+  "pattern": {
+    "colors": [
+      "#FF0000",
+      "#FFFFFF",
+      "#0000FF"
+    ],
+    "counts": [
+      6,
+      6,
+      6
+    ],
+    "mode": 11,
+    "speed": 110
+  }
+}
