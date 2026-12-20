@@ -56,6 +56,8 @@ NAME_CHARACTERS = re.compile(r"[A-Za-z0-9 ']+")
 TYPED_APOSTROPHES = "\u2018\u2019\u02bc\u0060\u00b4"
 SKIP = "skip"
 RESERVED_NAMES = ("HA Color",)
+# File names the gallery's own files have: patterns/index.json is its index.
+RESERVED_IDS = frozenset({"index"})
 
 # The form of a share code, and of the index, as the card reads them.
 SHARE_VERSION = 1
@@ -268,6 +270,8 @@ def read_entry(raw: Any, entry_id: str) -> dict[str, Any]:
     where = f"patterns/{entry_id}.json"
     if not _ID.fullmatch(entry_id):
         raise Refused([f"{where}: the file's name has to be lower-case letters, digits and dashes."])
+    if entry_id in RESERVED_IDS:
+        raise Refused([f"{where}: that is the name of one of the gallery's own files."])
     if not isinstance(raw, dict):
         raise Refused([f"{where}: not a pattern."])
     problems: list[str] = []
@@ -522,6 +526,8 @@ def check(folder: Path = GALLERY) -> list[str]:
 
 def read_form(body: str) -> dict[str, str]:
     """Return an issue form's answers by their labels, as GitHub writes them in."""
+    # An issue edited or sent from some places has its lines ended in \r\n.
+    body = body.replace("\r\n", "\n").replace("\r", "\n")
     answers: dict[str, str] = {}
     found = list(_HEADING.finditer(body))
     for at, heading in enumerate(found):
@@ -534,7 +540,7 @@ def read_form(body: str) -> dict[str, str]:
 def new_id(name: str, entries: list[dict[str, Any]]) -> str:
     """Return a file name for a pattern, made from its name, that no other has."""
     base = re.sub(r"[^a-z0-9]+", "-", name.lower().replace("'", "")).strip("-") or "pattern"
-    taken = {entry["id"] for entry in entries}
+    taken = {entry["id"] for entry in entries} | RESERVED_IDS
     candidate, number = base, 2
     while candidate in taken:
         candidate, number = f"{base}-{number}", number + 1

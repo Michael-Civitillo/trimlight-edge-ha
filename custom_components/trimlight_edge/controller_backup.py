@@ -7,6 +7,9 @@ American ones. Home Assistant's own zone is used when it is one of them; any
 other time is given in US Eastern time instead, which is the same moment
 under another name. The label is read back the same way, so that Home
 Assistant can show the time in its own zone whichever one the label is in.
+
+Not called backup.py: Home Assistant loads a module of that name from every
+integration as a platform of its own backups.
 """
 
 from __future__ import annotations

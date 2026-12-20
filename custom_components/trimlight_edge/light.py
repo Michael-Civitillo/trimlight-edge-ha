@@ -36,7 +36,12 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .api import TrimlightApiError, TrimlightAuthError, mask_id
-from .backup import FALLBACK_TIME_ZONE, backup_label, backup_time, same_backup_time
+from .controller_backup import (
+    FALLBACK_TIME_ZONE,
+    backup_label,
+    backup_time,
+    same_backup_time,
+)
 from .const import (
     ATTR_LIGHTNING,
     ATTR_NAME,
@@ -85,7 +90,9 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 # All commands go through the API client's shared lock anyway; run entity
-# updates one at a time so commands don't pile up behind each other.
+# updates one at a time so commands don't pile up behind each other. Not
+# relied on to keep the account's lights from sending commands at the same
+# time: the coordinator's ``command_lock`` does that.
 PARALLEL_UPDATES = 1
 
 # Seconds to hold optimistic state after a command before trusting API state.
@@ -824,10 +831,12 @@ class TrimlightLight(
         # make a second one.
         self._own_patterns: dict[Any, _OwnPattern] = {}
         # Names, as ``name_key`` gives them, that HA cannot tell are taken on
-        # the controller or free, and the time.monotonic() from which: those
-        # of new effects whose save got no answer. A pattern saved under one
-        # would be a second effect of that name if the first is there after
-        # all, so none is until the list says.
+        # the controller or free, each with the time.monotonic() from which a
+        # report the controller is asked for settles it: those of new effects
+        # whose save got no answer, and of patterns HA saved that a list then
+        # left out. A pattern saved under one would be a second effect of
+        # that name if the first is there after all, so none is until the
+        # list says.
         self._names_in_doubt: dict[str, float] = {}
         # A delete HA sent without then managing to read the controller's
         # effect list, or None. Until a list asked for after it arrives,
@@ -870,6 +879,8 @@ class TrimlightLight(
         # Serializes this entity's commands: the check-then-act on the cached
         # color slot id would otherwise race when e.g. dragging the color
         # wheel fires several service calls, creating duplicate effects.
+        # Taken before the coordinator's ``command_lock``, which has the
+        # account's lights take turns.
         self._command_lock = asyncio.Lock()
         # Defaults so HA's frontend renders the color picker on first load.
         self._attr_hs_color = (0.0, 0.0)
@@ -1075,23 +1086,28 @@ class TrimlightLight(
             for effect_id, save in self._own_saves.items()
             if fetched_at - save.saved_at <= _COMMAND_COOLDOWN
         }
-        # The same list supersedes the patterns HA saved before that window,
-        # and settles which names are taken.
-        for effect_id, own in list(self._own_patterns.items()):
-            if fetched_at - own.saved_at > _COMMAND_COOLDOWN:
-                del self._own_patterns[effect_id]
-                self._check_own_pattern(effect_id, own, effects)
-        self._names_in_doubt = {
-            key: since
-            for key, since in self._names_in_doubt.items()
-            if fetched_at - since <= _COMMAND_COOLDOWN
-        }
+        asked_at = data.get("_asked_at")
+        if _is_number(asked_at):
+            # The same list supersedes the patterns HA saved before that
+            # window, and settles which names are taken. Only a list the
+            # controller was asked to report for does: one the cloud may
+            # only be repeating can be from before the save, and taking it at
+            # its word would free a name the controller still has, for a
+            # second effect under it.
+            for effect_id, own in list(self._own_patterns.items()):
+                if fetched_at - own.saved_at > _COMMAND_COOLDOWN:
+                    del self._own_patterns[effect_id]
+                    self._check_own_pattern(effect_id, own, effects, asked_at)
+            self._names_in_doubt = {
+                key: settles_from
+                for key, settles_from in self._names_in_doubt.items()
+                if asked_at < settles_from
+            }
         # And it is the list a delete that could not be checked was waiting
         # for, once it is one the controller was asked for long enough after
         # the delete. A list the cloud may only be repeating (it did not take
         # the request to report) counts once the window has passed.
         sent = self._unverified_delete
-        asked_at = data.get("_asked_at")
         if sent is not None and (
             (_is_number(asked_at) and asked_at - sent.sent_at >= _DELETE_CLEARANCE)
             or fetched_at - sent.sent_at > _COMMAND_COOLDOWN
@@ -1133,7 +1149,11 @@ class TrimlightLight(
         )
 
     def _check_own_pattern(
-        self, effect_id: Any, own: _OwnPattern, effects: list[dict[str, Any]]
+        self,
+        effect_id: Any,
+        own: _OwnPattern,
+        effects: list[dict[str, Any]],
+        asked_at: float,
     ) -> None:
         """Say so when the controller's list does not bear out a save HA made.
 
@@ -1144,12 +1164,20 @@ class TrimlightLight(
         effect list again, and the log says why. Something changed in the
         Trimlight app in that same minute reads the same way, which is why it
         only says "may".
+
+        The name is not free for a new effect until a report asked for a
+        minute after ``asked_at`` leaves the pattern out as well: a
+        controller that did not get a request to report answers with the
+        report it sent before, which can be from before the save, and the
+        pattern may be on it after all.
         """
         stored = next((e for e in effects if e.get("id") == effect_id), None)
         if stored is None:
+            self._names_in_doubt[name_key(own.name)] = asked_at + _COMMAND_COOLDOWN
             _LOGGER.warning(
                 "%s does not list the pattern '%s' that Home Assistant saved,"
-                " so the controller may not have stored it. Save it again"
+                " so the controller may not have stored it. If it is still"
+                " missing from the effect list in a minute, save it again"
                 " while the lights are on",
                 self._log_id,
                 own.name,
@@ -1162,6 +1190,14 @@ class TrimlightLight(
                 own.name,
                 stored.get("name"),
             )
+
+    def _doubt_name(self, name: str) -> None:
+        """Hold a name back from new effects after a save of one got no answer.
+
+        Until a report the controller is asked for a minute on, which has had
+        the time to show whether the effect is there after all.
+        """
+        self._names_in_doubt[name_key(name)] = time.monotonic() + _COMMAND_COOLDOWN
 
     def _effects_problem(self) -> str | None:
         """Say why the effects on the controller cannot be changed now, if so.
@@ -1343,7 +1379,7 @@ class TrimlightLight(
         if key in self._names_in_doubt:
             raise ServiceValidationError(
                 f"Home Assistant cannot tell yet whether an effect named"
-                f" '{name}' is on the controller: saving one got no answer"
+                f" '{name}' is on the controller: Home Assistant saved one"
                 " moments ago, and the controller's list has not caught up."
                 " Try again in a minute."
             )
@@ -1861,7 +1897,7 @@ class TrimlightLight(
         when the cloud refuses the delete, when the controller still lists
         the effect afterwards, or when its list could not be read to tell.
         """
-        async with self._command_lock:
+        async with self._command_lock, self.coordinator.command_lock:
             effect_id = self._effect_to_delete(name)
 
             # The controller is not asked to report between the delete and
@@ -2184,15 +2220,17 @@ class TrimlightLight(
 
         The controller keeps one list of overlays for all its effects, which
         the API only takes whole, so the list goes back with the overlays of
-        every other effect as the controller last reported them (see
-        ``overlay.with_overlays``). It is sent the way a delete is, and for
-        the same reasons (see the notes on ``_DELETE_CLEARANCE``): on its own,
-        to a light that is on, and then looked for in the controller's report
-        until it shows there, which takes some ten seconds. An effect that
-        already has what is asked for is sent nothing. A pattern saved
-        moments ago is first looked for in the controller's list, as for a
-        delete (see ``_see_listed``): the list goes to the controller by the
-        effect's id.
+        every other effect as the controller reports them (see
+        ``overlay.with_overlays``). That is from a report read just before
+        the list is sent, not from the last poll, which can be half a minute
+        old: a change made in the Trimlight app since would be undone. The
+        list is sent the way a delete is, and for the same reasons (see the
+        notes on ``_DELETE_CLEARANCE``): on its own, to a light that is on,
+        and then looked for in the controller's report until it shows there,
+        which takes some ten seconds. An effect that already has what is
+        asked for is sent nothing. A pattern saved moments ago is first
+        looked for in the controller's list, as for a delete (see
+        ``_see_listed``): the list goes to the controller by the effect's id.
 
         Raises ServiceValidationError when neither overlay is named, when
         there is no such effect, or when the overlays cannot be set safely:
@@ -2200,7 +2238,7 @@ class TrimlightLight(
         of overlays cannot be relied on (see ``_overlays_problem``). Raises
         HomeAssistantError when the cloud refuses them, when the controller's
         report does not show them afterwards, or when it could not be read to
-        tell.
+        tell, or to see first what the controller has.
         """
         snow: bool | None = kwargs.get(ATTR_SNOW)
         lightning: bool | None = kwargs.get(ATTR_LIGHTNING)
@@ -2209,11 +2247,10 @@ class TrimlightLight(
                 f"Say whether '{ATTR_SNOW}', '{ATTR_LIGHTNING}' or both are to"
                 f" be on or off for '{name}'."
             )
-        async with self._command_lock:
-            planned = self._overlays_to_send(name, snow, lightning)
-            if planned is None:
-                return
-            effect_id, overlays, shown = planned
+        async with self._command_lock, self.coordinator.command_lock:
+            # Refused here, before anything is sent, when they cannot be set
+            # safely. What to send is worked out once the report is read.
+            effect_id = self._effect_for_overlays(name)
 
             # Nothing asks the controller to report between the overlays and
             # the first look at its report, as for a delete.
@@ -2225,20 +2262,22 @@ class TrimlightLight(
             try:
                 await self._wait_until_ready()
                 await self._wait_clear_of_commands()
-                if not self._lists(self._polled_effects(), effect_id, name):
-                    # Known from Home Assistant's own save alone.
+                if self._lists(self._polled_effects(), effect_id, name):
+                    await self._read_overlays_now(name)
+                else:
+                    # Known from Home Assistant's own save alone. The list
+                    # read until it has the effect brings the controller's
+                    # overlays as of now, too.
                     await self._see_listed(
                         name,
                         effect_id,
                         self._effect_for_overlays,
                         "setting its snow and lightning",
                     )
-                    # The list just read brought the controller's overlays
-                    # as of now, too.
-                    planned = self._overlays_to_send(name, snow, lightning)
-                    if planned is None:
-                        return
-                    effect_id, overlays, shown = planned
+                planned = self._overlays_to_send(name, snow, lightning)
+                if planned is None:
+                    return
+                effect_id, overlays, shown = planned
                 await self._wait_out_a_poll()
                 sent_at = time.monotonic()
                 try:
@@ -2301,6 +2340,34 @@ class TrimlightLight(
             self.async_write_ha_state()
             if problem is not None:
                 raise HomeAssistantError(problem) from unanswered
+
+    async def _read_overlays_now(self, name: str) -> None:
+        """Read the controller's report before its overlays are sent back changed.
+
+        The list goes back whole, so it is worked out from what the
+        controller has now (see ``async_set_overlays``). A controller that is
+        on was measured to take a command straight after a request to
+        report, as ``_see_listed`` has it do, and it is read the same few
+        times: the poll can still be kept away for a moment by a light of
+        the account that has just come on.
+
+        Raises HomeAssistantError when no report could be read: nothing has
+        been sent then.
+        """
+        for look in range(_DELETE_LOOKS):
+            if look:
+                await _pause(_DELETE_CLEARANCE)
+            self.coordinator.leave_alone(self._device_id, 0.0)
+            data = await self._read_report(time.monotonic())
+            if data is not None and read_overlays(data) is not None:
+                break
+        else:
+            raise HomeAssistantError(
+                f"Could not read the controller's report to see the snow and"
+                f" lightning it has now, so nothing was sent for '{name}'."
+                " Try again in a minute."
+            )
+        self.coordinator.leave_alone(self._device_id, _QUIET_LIMIT)
 
     def _overlays_to_send(
         self, name: str, snow: bool | None, lightning: bool | None
@@ -2372,7 +2439,7 @@ class TrimlightLight(
         beforehand, when the cloud refuses the new one, or when it does not
         then hold it.
         """
-        async with self._command_lock:
+        async with self._command_lock, self.coordinator.command_lock:
             if not self._attr_is_on:
                 raise ServiceValidationError(
                     f"Turn the light on before backing up {self.entity_id}: a"
@@ -2461,7 +2528,7 @@ class TrimlightLight(
         be read, when the cloud refuses the restore or does not answer it, or
         when the controller's list cannot be read afterwards.
         """
-        async with self._command_lock:
+        async with self._command_lock, self.coordinator.command_lock:
             if not self._attr_is_on:
                 raise ServiceValidationError(
                     f"Turn the light on before restoring {self.entity_id}: a"
@@ -2621,7 +2688,7 @@ class TrimlightLight(
                 )
                 hs_color = None
 
-        async with self._command_lock:
+        async with self._command_lock, self.coordinator.command_lock:
             if again is not None and self._unconfirmed is not again:
                 # Something else has been sent to the light since: that is
                 # what it should be doing now.
@@ -2951,7 +3018,7 @@ class TrimlightLight(
         # the seconds this command then has to wait behind it.
         if self._retry_task is not None:
             self._retry_task.cancel()
-        async with self._command_lock:
+        async with self._command_lock, self.coordinator.command_lock:
             snapshot = self._state_snapshot()
             self._last_command_time = time.monotonic()
             self._attr_is_on = False
@@ -3159,14 +3226,14 @@ class TrimlightLight(
             result = await self.coordinator.api.save_effect(self._device_id, payload)
         except TrimlightApiError as err:
             if is_new and err.code is None:
-                self._names_in_doubt[name_key(saving.name)] = time.monotonic()
+                self._doubt_name(saving.name)
             raise
         saved_id = (result or {}).get("id", effect_id)
         if saved_id is None or saved_id == -1:
             # id 0 is accepted: only a missing id or the create sentinel is
             # invalid.
             if is_new:
-                self._names_in_doubt[name_key(saving.name)] = time.monotonic()
+                self._doubt_name(saving.name)
             raise TrimlightApiError(f"save_effect returned invalid id: {saved_id}")
         effect = {**payload, "id": saved_id}
         self._own_patterns[saved_id] = _OwnPattern(

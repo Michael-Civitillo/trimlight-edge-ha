@@ -1,11 +1,12 @@
 """Tests for the time a controller's backup is labelled with."""
 
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from homeassistant.util import dt as dt_util
 
-from custom_components.trimlight_edge.backup import (
+from custom_components.trimlight_edge.controller_backup import (
     FALLBACK_TIME_ZONE,
     backup_label,
     backup_time,
@@ -97,3 +98,10 @@ def test_same_backup_time_compares_moments():
     assert same_backup_time("19/12/2026 12:30", "19/12/2026 12:30")
     assert not same_backup_time("19/12/2026 12:30", "19/12/2026 12:31")
     assert not same_backup_time(None, None)
+
+
+def test_module_is_not_taken_for_a_backup_platform():
+    """Home Assistant loads backup.py from every integration as a backup platform."""
+    folder = Path(__file__).parent.parent / "custom_components" / "trimlight_edge"
+    assert (folder / "controller_backup.py").is_file()
+    assert not (folder / "backup.py").exists()

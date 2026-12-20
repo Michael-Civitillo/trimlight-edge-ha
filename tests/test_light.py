@@ -5370,6 +5370,8 @@ def _controller_takes_deletes(
 
 # What a delete is followed by: a wait, and a poll to read the list.
 _LOOK = [("light", _DELETE_CLEARANCE), ("poll", SHADOW_SETTLE)]
+# The report read before snow and lightning are sent: a poll, at once.
+_READ_FIRST = [("poll", SHADOW_SETTLE)]
 
 
 def _effect_list(hass):
@@ -5932,8 +5934,17 @@ async def test_new_pattern_that_got_no_answer_is_not_sent_again_blind(
     await _save_pattern(hass, **{**_GAME_DAY, "name": "Other"})
     mock_api.save_effect.reset_mock()
 
-    # The list a minute on shows the first save arrived after all.
+    # Nor does a list a minute on that the controller was not asked for.
     clock.now += _COMMAND_COOLDOWN
+    mock_api.notify_update_shadow.return_value = False
+    await _poll(hass, coordinator, mock_api, switch_state=1)
+    with pytest.raises(ServiceValidationError, match="cannot tell yet"):
+        await _save_pattern(hass, **_GAME_DAY)
+    mock_api.save_effect.assert_not_awaited()
+    mock_api.notify_update_shadow.return_value = True
+
+    # The report asked for next shows the first save arrived after all.
+    clock.now += 30
     arrived = _stored(41, "Game Day", _OWN_PATTERN_SENT)
     await _poll(
         hass, coordinator, mock_api, switch_state=1,
@@ -6067,9 +6078,82 @@ async def test_pattern_the_controller_never_stored_goes_from_the_list_again(
 
     assert _effect_list(hass) == ["NEW YEAR", "INDEPENDENCE DAY"]
     assert "does not list the pattern 'Game Day'" in caplog.text
-    # And its name is free again.
+    # Its name is free again once a report a minute on leaves it out as well.
+    mock_api.save_effect.reset_mock()
+    with pytest.raises(ServiceValidationError, match="cannot tell yet"):
+        await _save_pattern(hass, **_GAME_DAY)
+    clock.now += 30
+    await _poll(hass, coordinator, mock_api, switch_state=1)
+    with pytest.raises(ServiceValidationError, match="cannot tell yet"):
+        await _save_pattern(hass, **_GAME_DAY)
+    mock_api.save_effect.assert_not_awaited()
+    clock.now += _COMMAND_COOLDOWN
+    await _poll(hass, coordinator, mock_api, switch_state=1)
     await _save_pattern(hass, **_GAME_DAY)
     assert mock_api.save_effect.await_args.args[1]["id"] == -1
+
+
+async def test_saved_pattern_is_kept_while_the_cloud_only_repeats_old_reports(
+    hass, mock_api, clock, caplog
+):
+    """A list the controller was not asked to report for settles nothing.
+
+    When the cloud does not take the request to report, the list it gives
+    can be the one from before the save. Taking it at its word would drop
+    the pattern and free its name, and saving the pattern again would then
+    leave two effects of that name on the controller.
+    """
+    coordinator = await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_save_repeated", unique_id="test_client_id_save_repeated",
+    )
+    await _save_pattern(hass, **_GAME_DAY)
+    saved_id = mock_api.save_effect.return_value["id"]
+
+    mock_api.notify_update_shadow.return_value = False
+    for _ in range(3):
+        clock.now += 30
+        await _poll(hass, coordinator, mock_api, switch_state=1)
+    assert _effect_list(hass) == ["NEW YEAR", "INDEPENDENCE DAY", "Game Day"]
+    assert "may not have stored it" not in caplog.text
+
+    # Saving it again goes over the effect HA saved, not into a new one.
+    await _save_pattern(hass, **{**_GAME_DAY, "speed": 200})
+    assert mock_api.save_effect.await_args.args[1]["id"] == saved_id
+
+
+async def test_pattern_left_out_of_one_report_is_not_saved_again_as_new(
+    hass, mock_api, clock, caplog
+):
+    """A report that leaves a saved pattern out holds its name back for a minute.
+
+    A controller that did not get the request to report answers with the
+    report it sent before. If a later report has the pattern after all,
+    saving it again goes over it.
+    """
+    coordinator = await _setup_integration(
+        hass, mock_api,
+        entry_id="test_entry_save_late_report", unique_id="test_client_id_save_late_report",
+    )
+    await _save_pattern(hass, **_GAME_DAY)
+
+    clock.now += _COMMAND_COOLDOWN + 1
+    await _poll(hass, coordinator, mock_api, switch_state=1)
+    assert "does not list the pattern 'Game Day'" in caplog.text
+    mock_api.save_effect.reset_mock()
+    with pytest.raises(ServiceValidationError, match="cannot tell yet"):
+        await _save_pattern(hass, **_GAME_DAY)
+    mock_api.save_effect.assert_not_awaited()
+
+    clock.now += 30
+    stored = _stored(99, "Game Day", _OWN_PATTERN_SENT)
+    await _poll(
+        hass, coordinator, mock_api, switch_state=1,
+        effects=[*MOCK_DEVICE_DETAIL["effects"], stored],
+    )
+    assert _effect_list(hass) == ["NEW YEAR", "INDEPENDENCE DAY", "Game Day"]
+    await _save_pattern(hass, **_GAME_DAY)
+    assert mock_api.save_effect.await_args.args[1]["id"] == 99
 
 
 async def test_pattern_stored_under_another_name_is_reported(
@@ -7007,7 +7091,7 @@ async def test_set_overlays_sends_the_whole_list_and_sees_it_carried_out(
 
     await _set_overlays(hass, "INDEPENDENCE DAY", snow=True)
 
-    assert pauses == [("overlays", [(_LIGHTNING, 1), (_SNOW, 2)]), *_LOOK]
+    assert pauses == [*_READ_FIRST, ("overlays", [(_LIGHTNING, 1), (_SNOW, 2)]), *_LOOK]
     mock_api.set_overlays.assert_awaited_once_with(
         MOCK_DEVICE_ID, _overlay_list((_LIGHTNING, 1), (_SNOW, 2))
     )
@@ -7032,7 +7116,7 @@ async def test_set_overlays_leaves_alone_what_is_not_named(hass, mock_api, pause
 
     await _set_overlays(hass, "NEW YEAR", lightning=False)
 
-    assert pauses == [("overlays", [(_SNOW, 1), (_SNOW, 2)]), *_LOOK]
+    assert pauses == [*_READ_FIRST, ("overlays", [(_SNOW, 1), (_SNOW, 2)]), *_LOOK]
     assert _overlays_of(await _get_patterns(hass), "NEW YEAR") == (True, False)
 
 
@@ -7046,7 +7130,7 @@ async def test_set_overlays_already_so_sends_nothing(hass, mock_api, pauses, clo
 
     await _set_overlays(hass, "INDEPENDENCE DAY", snow=True, lightning=False)
 
-    assert pauses == []
+    assert pauses == _READ_FIRST
     mock_api.set_overlays.assert_not_awaited()
 
 
@@ -7109,7 +7193,7 @@ async def test_set_overlays_a_null_list_counts_as_none(hass, mock_api, pauses, c
 
     await _set_overlays(hass, "NEW YEAR", lightning=True)
 
-    assert pauses == [("overlays", [(_LIGHTNING, 1)]), *_LOOK]
+    assert pauses == [*_READ_FIRST, ("overlays", [(_LIGHTNING, 1)]), *_LOOK]
 
 
 async def test_set_overlays_looks_again_while_the_report_lags(
@@ -7122,7 +7206,7 @@ async def test_set_overlays_looks_again_while_the_report_lags(
 
     await _set_overlays(hass, "NEW YEAR", snow=True)
 
-    assert pauses == [("overlays", [(_SNOW, 1)]), *_LOOK, *_LOOK]
+    assert pauses == [*_READ_FIRST, ("overlays", [(_SNOW, 1)]), *_LOOK, *_LOOK]
 
 
 async def test_set_overlays_the_controller_did_not_act_on_fails(
@@ -7140,7 +7224,7 @@ async def test_set_overlays_the_controller_did_not_act_on_fails(
     with pytest.raises(HomeAssistantError, match="so it did not act on them"):
         await _set_overlays(hass, "NEW YEAR", snow=True)
 
-    assert pauses == [("overlays", [(_SNOW, 1)]), *(_LOOK * _DELETE_LOOKS)]
+    assert pauses == [*_READ_FIRST, ("overlays", [(_SNOW, 1)]), *(_LOOK * _DELETE_LOOKS)]
     patterns = await _get_patterns(hass)
     assert _overlays_of(patterns, "NEW YEAR") == (False, False)
     assert patterns["overlays_problem"] is None
@@ -7166,7 +7250,7 @@ async def test_set_overlays_refused_by_the_cloud_fails_at_once(
     ):
         await _set_overlays(hass, "NEW YEAR", snow=True)
 
-    assert pauses == [("overlays", [(_SNOW, 1)])]
+    assert pauses == [*_READ_FIRST, ("overlays", [(_SNOW, 1)])]
     assert (await _get_patterns(hass))["overlays_problem"] is None
 
 
@@ -7183,7 +7267,7 @@ async def test_set_overlays_that_got_no_answer_is_settled_by_the_report(
 
     if acts:
         await _set_overlays(hass, "NEW YEAR", snow=True)
-        assert pauses == [("overlays", [(_SNOW, 1)]), *_LOOK]
+        assert pauses == [*_READ_FIRST, ("overlays", [(_SNOW, 1)]), *_LOOK]
     else:
         with pytest.raises(HomeAssistantError, match="Request timed out"):
             await _set_overlays(hass, "NEW YEAR", snow=True)
@@ -7202,8 +7286,14 @@ async def test_set_overlays_that_could_not_be_checked_holds_back_more(
     coordinator = await _setup_with_overlays(hass, mock_api, [], "overlays_blind")
     await _poll(hass, coordinator, mock_api, switch_state=1, overlayEffects=[])
     _controller_takes_overlays(mock_api, pauses)
-    # Polls are kept away while another light of the account comes on.
-    coordinator.leave_alone("another_device", 600)
+    sent = mock_api.set_overlays.side_effect
+
+    async def set_overlays(device_id, overlays):
+        await sent(device_id, overlays)
+        # Polls are kept away while another light of the account comes on.
+        coordinator.leave_alone("another_device", 600)
+
+    mock_api.set_overlays.side_effect = set_overlays
     pauses.clear()
 
     with pytest.raises(HomeAssistantError, match="could not read the controller's report"):
@@ -7211,7 +7301,9 @@ async def test_set_overlays_that_could_not_be_checked_holds_back_more(
 
     # Each look's poll is kept away as well.
     assert pauses == [
-        ("overlays", [(_SNOW, 1)]), *([("light", _DELETE_CLEARANCE)] * _DELETE_LOOKS)
+        *_READ_FIRST,
+        ("overlays", [(_SNOW, 1)]),
+        *([("light", _DELETE_CLEARANCE)] * _DELETE_LOOKS),
     ]
     patterns = await _get_patterns(hass)
     not_known = "has not been able to read them back"
@@ -7237,7 +7329,13 @@ async def test_set_overlays_whose_report_cannot_be_read_says_why(
     """A report that fails leaves the effects list in doubt as well, and says so."""
     coordinator = await _setup_with_overlays(hass, mock_api, [], "overlays_unread")
     _controller_takes_overlays(mock_api, pauses)
-    mock_api.get_device.side_effect = TrimlightApiError("Request timed out")
+    sent = mock_api.set_overlays.side_effect
+
+    async def set_overlays(device_id, overlays):
+        await sent(device_id, overlays)
+        mock_api.get_device.side_effect = TrimlightApiError("Request timed out")
+
+    mock_api.set_overlays.side_effect = set_overlays
 
     with pytest.raises(HomeAssistantError, match="could not read the controller's report"):
         await _set_overlays(hass, "NEW YEAR", snow=True)
@@ -7254,6 +7352,72 @@ async def test_set_overlays_whose_report_cannot_be_read_says_why(
     patterns = await _get_patterns(hass)
     assert patterns["overlays_problem"] is None
     assert patterns["problem"] is None
+
+
+async def test_set_overlays_keeps_a_change_made_in_the_app_since_the_poll(
+    hass, mock_api, pauses, clock
+):
+    """The list goes back as the controller has it now, not as the last poll had it.
+
+    Lightning turned on for NEW YEAR in the Trimlight app after the poll is
+    in the report read before the list is sent, so it stays on.
+    """
+    await _setup_with_overlays(hass, mock_api, [], "overlays_app")
+    _controller_takes_overlays(mock_api, pauses)
+    # Changed in the app: what the controller reports from now on.
+    mock_api.get_device.return_value = {
+        **mock_api.get_device.return_value,
+        "overlayEffects": _overlay_list((_LIGHTNING, 1)),
+    }
+    pauses.clear()
+
+    await _set_overlays(hass, "INDEPENDENCE DAY", snow=True)
+
+    assert pauses == [
+        *_READ_FIRST, ("overlays", [(_LIGHTNING, 1), (_SNOW, 2)]), *_LOOK
+    ]
+    patterns = await _get_patterns(hass)
+    assert _overlays_of(patterns, "NEW YEAR") == (False, True)
+    assert _overlays_of(patterns, "INDEPENDENCE DAY") == (True, False)
+
+
+async def test_set_overlays_turned_off_in_the_app_since_the_poll_is_sent(
+    hass, mock_api, pauses, clock
+):
+    """Snow the last poll showed, and the app has taken off since, goes on again."""
+    await _setup_with_overlays(
+        hass, mock_api, _overlay_list((_SNOW, 2)), "overlays_app_off"
+    )
+    _controller_takes_overlays(mock_api, pauses)
+    mock_api.get_device.return_value = {
+        **mock_api.get_device.return_value, "overlayEffects": []
+    }
+    pauses.clear()
+
+    await _set_overlays(hass, "INDEPENDENCE DAY", snow=True)
+
+    assert pauses == [*_READ_FIRST, ("overlays", [(_SNOW, 2)]), *_LOOK]
+    assert _overlays_of(await _get_patterns(hass), "INDEPENDENCE DAY") == (True, False)
+
+
+async def test_set_overlays_sends_nothing_when_the_report_cannot_be_read_first(
+    hass, mock_api, pauses, clock
+):
+    """Without the controller's list as it is now, nothing goes back changed."""
+    coordinator = await _setup_with_overlays(hass, mock_api, [], "overlays_unread_first")
+    _controller_takes_overlays(mock_api, pauses)
+    coordinator.leave_alone("another_device", 600)
+    pauses.clear()
+
+    with pytest.raises(
+        HomeAssistantError, match="so nothing was sent for 'NEW YEAR'"
+    ):
+        await _set_overlays(hass, "NEW YEAR", snow=True)
+
+    # Read as often as a list is looked at for a delete, then given up on.
+    assert pauses == [("light", _DELETE_CLEARANCE)] * (_DELETE_LOOKS - 1)
+    mock_api.set_overlays.assert_not_awaited()
+    assert (await _get_patterns(hass))["overlays_problem"] is None
 
 
 async def test_set_overlays_on_a_pattern_saved_a_moment_ago_waits_for_the_list(
@@ -7301,7 +7465,7 @@ async def test_effect_with_its_overlays_turned_off_can_be_deleted(
     await _delete_pattern(hass, "INDEPENDENCE DAY")
 
     assert pauses == [
-        ("overlays", [(_LIGHTNING, 1)]), *_LOOK,
+        *_READ_FIRST, ("overlays", [(_LIGHTNING, 1)]), *_LOOK,
         ("delete", 2), *_LOOK,
     ]
     assert _effect_list(hass) == ["NEW YEAR"]

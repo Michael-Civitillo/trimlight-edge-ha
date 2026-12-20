@@ -44,6 +44,8 @@ This link comes from Trimlight's support article [Does the Edge have an open API
 
 ## 📦 Installation
 
+Trimlight Edge needs Home Assistant 2024.12 or newer.
+
 ### Via HACS (recommended)
 
 This integration is available in the HACS default repository — no custom repo setup required. 🎉
@@ -365,7 +367,7 @@ Good to know:
 
 ---
 
-## ❄️ Snow, Lightning and Backups From Automations
+## ❄ Snow, Lightning and Backups From Automations
 
 **`trimlight_edge.set_overlays`** turns snow or lightning on or off over a saved effect. Leave one out and it stays as it is:
 

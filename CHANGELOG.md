@@ -58,7 +58,7 @@ On the surface nothing changes. It's still **Trimlight Edge**, your lights keep 
 
 ### 🚚 Updating from 1.x
 
-Renames are a hassle, so the update does nearly all of the moving for you:
+Renames are a hassle, so the update does nearly all of the moving for you. You'll need Home Assistant 2024.12 or newer for 2.0.
 
 1. **Update in HACS and restart Home Assistant.**
    - **On 1.6.0?** Nothing more to do here. Your setup moves over by itself shortly after Home Assistant has started.

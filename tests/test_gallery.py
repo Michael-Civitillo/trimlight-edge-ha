@@ -191,6 +191,15 @@ def test_code_is_read_however_it_was_pasted(code):
     assert entry["name"] == "CANDY CANE"
 
 
+def test_issue_with_its_lines_ended_in_crlf_is_read_the_same():
+    """An issue edited somewhere that ends its lines in \\r\\n reads as the form wrote it."""
+    body = _issue_body()
+    for ends in ("\r\n", "\r"):
+        assert gallery.entry_from_issue(
+            body.replace("\n", ends), 42, "someone", []
+        ) == gallery.entry_from_issue(body, 42, "someone", [])
+
+
 def test_left_out_answers_are_not_taken_for_text():
     entry = gallery.entry_from_issue(
         _issue_body(description="_No response_", occasion="Something else"), 1, "someone", []
@@ -298,6 +307,13 @@ def test_new_pattern_gets_a_file_name_no_other_has():
     entries = [{"id": "candy-cane"}, {"id": "candy-cane-2"}]
     assert gallery.new_id("CANDY CANE", entries) == "candy-cane-3"
     assert gallery.new_id("VALENTINE'S", entries) == "valentines"
+    # Not the name of the gallery's index.
+    assert gallery.new_id("INDEX", entries) == "index-2"
+
+
+def test_gallery_file_named_like_the_index_is_refused():
+    with pytest.raises(gallery.Refused, match="gallery's own files"):
+        gallery.read_entry({}, "index")
 
 
 # --------------------------------------------------------------------------- #
@@ -367,6 +383,21 @@ def test_add_issue_adds_the_pattern_and_makes_the_rest(folder, issue, tmp_path):
     # And a check after it was added says where it is.
     gallery.check_issue(comment, folder)
     assert "is in the [pattern gallery]" in comment.read_text(encoding="utf-8")
+
+
+def test_pattern_named_like_the_index_is_added_under_a_name_of_its_own(
+    folder, issue, tmp_path
+):
+    comment, message = tmp_path / "comment.md", tmp_path / "message.txt"
+    issue(_issue_body(_CODE.replace("CANDY CANE", "INDEX")))
+
+    gallery.check_issue(comment, folder)
+    assert "is ready for the gallery" in comment.read_text(encoding="utf-8")
+    assert gallery.add_issue(comment, message, folder) == gallery.ADDED
+    assert json.loads((folder / "index-2.json").read_text(encoding="utf-8"))["name"] == "INDEX"
+    index = json.loads((folder / "index.json").read_text(encoding="utf-8"))
+    assert [entry["id"] for entry in index["patterns"]] == ["candy-cane", "index-2"]
+    assert gallery.check(folder) == []
 
 
 def test_add_issue_refuses_a_pattern_that_cannot_go_in(folder, issue, tmp_path):

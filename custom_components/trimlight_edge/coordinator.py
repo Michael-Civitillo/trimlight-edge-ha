@@ -98,6 +98,14 @@ class TrimlightCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # a scheduled one. Two at once would ask each controller to report
         # twice over, and lose track of which have been asked.
         self._poll_lock = asyncio.Lock()
+        # One light's commands at a time, of all the account's lights. A
+        # command sequence keeps the poll away from every controller while
+        # it runs (see ``leave_alone``), so the reports another light's
+        # sequence checks its commands by would not come while it does.
+        # Home Assistant only has the actions on an account's lights wait
+        # for each other (PARALLEL_UPDATES) from 2026.5 on, and never a
+        # turn-on's second try, which runs on its own.
+        self.command_lock = asyncio.Lock()
 
     def seconds_since_asked(self, device_id: str) -> float | None:
         """Return how long ago a device was last asked to report, if ever.

@@ -191,12 +191,19 @@ function textOf(err) {
   return "Home Assistant did not answer. Check the connection and try again.";
 }
 
-/** Black or white, whichever can be read on a color. */
+/** Black or white, whichever contrasts more with a color, as WCAG 2 measures it. */
 function inkOn(color) {
   const value = parseInt(color.slice(1), 16);
-  const light =
-    0.299 * (value >> 16) + 0.587 * ((value >> 8) & 255) + 0.114 * (value & 255);
-  return light > 150 ? "#000000" : "#FFFFFF";
+  const linear = (channel) => {
+    const share = channel / 255;
+    return share <= 0.04045 ? share / 12.92 : ((share + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance =
+    0.2126 * linear(value >> 16) +
+    0.7152 * linear((value >> 8) & 255) +
+    0.0722 * linear(value & 255);
+  // The contrast with black is (L + 0.05) / 0.05, and with white 1.05 / (L + 0.05).
+  return (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) ? "#000000" : "#FFFFFF";
 }
 
 function readColor(value) {
@@ -551,6 +558,35 @@ function setValue(control, value) {
   if (control.value !== text) control.value = text;
 }
 
+/**
+ * Hold a button back, or let it go. A held button keeps its place in the Tab
+ * order, where a screen reader still finds it, and focus on a button the card
+ * holds while the action it started runs stays on it.
+ */
+function hold(button, held) {
+  if (held) button.setAttribute("aria-disabled", "true");
+  else button.removeAttribute("aria-disabled");
+}
+
+const isHeld = (button) => button.getAttribute("aria-disabled") === "true";
+
+/** Mark a field as one with a problem, for a screen reader, or clear it. */
+function markInvalid(field, invalid) {
+  if (invalid) field.setAttribute("aria-invalid", "true");
+  else field.removeAttribute("aria-invalid");
+}
+
+/** Whether focus can be on an element: it is on the page, shown, and not disabled. */
+const canFocus = (element) =>
+  Boolean(
+    element && element.isConnected && !element.disabled && element.getClientRects().length
+  );
+
+/** Set an element's text if it changed, so that a live region says only what is new. */
+function setText(element, text) {
+  if (element.textContent !== text) element.textContent = text;
+}
+
 function swatch(color, label) {
   const button = document.createElement("button");
   button.type = "button";
@@ -601,7 +637,12 @@ const STYLE = `
   }
   input[type="range"], input[type="checkbox"] { accent-color: var(--primary-color); }
   button { font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
-  button:disabled { cursor: default; }
+  button:disabled, button[aria-disabled="true"] { cursor: default; }
+  /* Text for a screen reader only. */
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
+    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+  }
   .field {
     display: grid; grid-template-columns: 76px minmax(0, 1fr) auto;
     align-items: center; gap: 8px; margin-top: 12px;
@@ -619,6 +660,9 @@ const STYLE = `
   .hint { margin: 6px 0 0; font-size: 12px; line-height: 1.4; color: var(--secondary-text-color); }
   .hint.bad { color: var(--error-color, #db4437); }
   .hint:empty { display: none; }
+  /* A hint that is a live region stays in place while it is empty, with no
+     height, so that what it says next is announced. */
+  .hint[aria-live]:empty, .hint[role="alert"]:empty { display: block; margin: 0; }
   .note {
     margin: 12px 0 0; padding: 10px 12px; border-radius: 8px;
     font-size: 13px; line-height: 1.4;
@@ -631,12 +675,17 @@ const STYLE = `
   }
   .kinds {
     display: grid; grid-template-columns: 1fr 1fr; margin-top: 16px;
-    border: 1px solid var(--divider-color, #ccc); border-radius: 20px; overflow: hidden;
+    border: 1px solid var(--divider-color, #ccc); border-radius: 20px;
   }
   .kinds button {
     min-height: 36px; border: 0; background: transparent; padding: 0 8px;
     color: var(--primary-text-color); font-size: 14px;
   }
+  /* Rounded to fit the border around them, which does not clip them, so that
+     the focus ring shows whole, over the other button too. */
+  .kinds button:first-child { border-radius: 19px 0 0 19px; }
+  .kinds button:last-child { border-radius: 0 19px 19px 0; }
+  .kinds button:focus-visible { position: relative; z-index: 1; }
   .kinds button[aria-pressed="true"] {
     background: var(--primary-color); color: var(--text-primary-color, #fff); font-weight: 500;
   }
@@ -662,12 +711,16 @@ const STYLE = `
   .swatch.current, .dot.selected {
     box-shadow: 0 0 0 2px var(--card-background-color, #fff), 0 0 0 4px var(--primary-color);
   }
+  /* Focus is a dashed ring outside the selection ring, so that the dot the
+     next color goes to and the one focus is on can be told apart. */
+  .dot:focus-visible, .swatch:focus-visible, .swatch.pick:focus-within {
+    outline: 2px dashed var(--primary-text-color); outline-offset: 5px;
+  }
   .swatch.pick {
     display: grid; place-items: center; overflow: hidden;
     border: 1px dashed var(--secondary-text-color); color: var(--secondary-text-color);
     background: transparent; cursor: pointer;
   }
-  .swatch.pick:focus-within { outline: 2px solid var(--primary-color); outline-offset: 2px; }
   .swatch.pick svg { width: 20px; height: 20px; fill: currentColor; }
   .swatch.pick input {
     position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0;
@@ -699,7 +752,8 @@ const STYLE = `
     color: var(--primary-text-color); display: inline-grid; place-items: center;
   }
   .round svg { width: 18px; height: 18px; fill: currentColor; }
-  .round:disabled, .btn:disabled { opacity: 0.4; }
+  .round:disabled, .btn:disabled,
+  .round[aria-disabled="true"], .btn[aria-disabled="true"] { opacity: 0.4; }
   .spacer { flex: 1; }
   /* The pattern along the strip, on a dark track: lights at night, where
      white shows and bulbs that are off do not. */
@@ -827,19 +881,21 @@ const MARKUP = `
         <div class="panel" id="import" hidden>
           <p class="hint">Someone sent you a pattern code? Paste it here to open the pattern.</p>
           <textarea id="import-code" rows="3" spellcheck="false" autocomplete="off"
-            aria-label="Pattern code" placeholder="Paste a pattern code here"></textarea>
+            aria-label="Pattern code" aria-describedby="import-hint"
+            placeholder="Paste a pattern code here"></textarea>
           <div class="row">
             <button type="button" class="btn small" id="import-open">Open it</button>
           </div>
-          <p class="hint bad" id="import-hint"></p>
+          <p class="hint bad" id="import-hint" role="alert"></p>
         </div>
         <div class="spot" data-place="pick"></div>
         <div class="field">
           <label for="name">Name</label>
           <input id="name" type="text" maxlength="${NAME_MAX_LENGTH}" autocomplete="off"
-            autocapitalize="characters" spellcheck="false" placeholder="Name it to save it">
+            autocapitalize="characters" spellcheck="false" placeholder="Name it to save it"
+            aria-describedby="name-hint">
         </div>
-        <p class="hint" id="name-hint"></p>
+        <p class="hint" id="name-hint" aria-live="polite"></p>
         <div class="kinds" role="group" aria-label="Kind of pattern">
           <button type="button" data-kind="custom">Your colors</button>
           <button type="button" data-kind="builtin">Built-in animation</button>
@@ -863,7 +919,7 @@ const MARKUP = `
             <span class="stepper" id="stepper">
               <button type="button" class="round" id="fewer" aria-label="One bulb fewer">${MINUS}</button>
               <input id="count" type="number" inputmode="numeric" min="1" max="${MAX_COUNT}" step="1"
-                aria-label="Bulbs">
+                aria-label="Bulbs" aria-describedby="pattern-hint">
               <button type="button" class="round" id="more" aria-label="One bulb more">${PLUS}</button>
               <label for="count">bulbs</label>
             </span>
@@ -916,18 +972,21 @@ const MARKUP = `
         </label>
         <div class="actions" id="actions">
           <button type="button" class="btn" id="show">Show on lights</button>
-          <button type="button" class="btn filled" id="save">Save</button>
+          <button type="button" class="btn filled" id="save" aria-describedby="save-why">Save</button>
+          <span class="sr-only" id="save-why"></span>
           <span class="spacer"></span>
           <button type="button" class="btn" id="share-toggle" aria-expanded="false"
             aria-controls="share">Share</button>
-          <button type="button" class="btn danger" id="delete">Delete</button>
+          <button type="button" class="btn danger" id="delete" aria-describedby="hint">Delete</button>
         </div>
         <div class="spot" data-place="main">
           <div id="feedback">
-            <div class="confirm" id="confirm" hidden>
+            <div class="confirm" id="confirm" role="alertdialog" hidden>
               <span id="confirm-text"></span>
-              <button type="button" class="btn" id="confirm-no">Cancel</button>
-              <button type="button" class="btn filled" id="confirm-yes"></button>
+              <button type="button" class="btn" id="confirm-no"
+                aria-describedby="confirm-text">Cancel</button>
+              <button type="button" class="btn filled" id="confirm-yes"
+                aria-describedby="confirm-text"></button>
             </div>
             <div class="status" id="status" role="status" aria-live="polite">
               <span class="spinner" id="spinner" hidden></span>
@@ -956,9 +1015,12 @@ const MARKUP = `
             was made, so patterns saved since then are lost.
           </p>
           <p class="backup-state" id="backup-state"></p>
+          <button type="button" class="btn small" id="backup-retry" hidden>Try again</button>
           <div class="actions" id="backup-actions">
-            <button type="button" class="btn" id="backup">Back up now</button>
-            <button type="button" class="btn danger" id="restore">Restore</button>
+            <button type="button" class="btn" id="backup"
+              aria-describedby="backup-hint">Back up now</button>
+            <button type="button" class="btn danger" id="restore"
+              aria-describedby="backup-hint">Restore</button>
           </div>
           <div class="spot" data-place="backup"></div>
           <p class="hint" id="backup-hint"></p>
@@ -1033,7 +1095,9 @@ class TrimlightPatternDesigner extends HTMLElement {
     this._galleryOpen = false;
     this._importOpen = false;
     this._sharing = false;
-    this._gallery = { loading: false, error: null, entries: null, occasion: "" };
+    this._gallery = {
+      loading: false, retrying: false, error: null, entries: null, occasion: "",
+    };
     this._galleryDrawn = null;
     this._importProblem = null;
     // The backup Trimlight's cloud holds for the light, read when its section
@@ -1157,7 +1221,7 @@ class TrimlightPatternDesigner extends HTMLElement {
       brightness: find("#brightness"), brightnessOut: find("#brightness-out"),
       speed: find("#speed"), speedOut: find("#speed-out"), live: find("#live"),
       actions: find("#actions"), show: find("#show"), save: find("#save"),
-      delete: find("#delete"), confirm: find("#confirm"),
+      saveWhy: find("#save-why"), delete: find("#delete"), confirm: find("#confirm"),
       confirmText: find("#confirm-text"), confirmYes: find("#confirm-yes"),
       confirmNo: find("#confirm-no"), hint: find("#hint"), status: find("#status"),
       spinner: find("#spinner"), statusText: find("#status-text"),
@@ -1175,6 +1239,7 @@ class TrimlightPatternDesigner extends HTMLElement {
       backupBox: find("#backup-box"), backupState: find("#backup-state"),
       backupActions: find("#backup-actions"), backup: find("#backup"),
       restore: find("#restore"), backupHint: find("#backup-hint"),
+      backupRetry: find("#backup-retry"), backupSummary: find("#backup-box > summary"),
     };
     this._els = els;
 
@@ -1193,6 +1258,12 @@ class TrimlightPatternDesigner extends HTMLElement {
       els.builtinMode,
       BUILTINS.map((name, mode) => [String(mode), `${mode} \u00b7 ${name}`])
     );
+
+    // A held button is pressed like any other: it does nothing then.
+    const press = (button, act) =>
+      button.addEventListener("click", () => {
+        if (!isHeld(button)) act();
+      });
 
     els.light.addEventListener("change", () => this._onLightChosen());
     els.saved.addEventListener("change", () => this._onSavedChosen());
@@ -1221,8 +1292,8 @@ class TrimlightPatternDesigner extends HTMLElement {
       this._selected = this._within(Number(dot.dataset.at));
       this._render();
     });
-    els.fewer.addEventListener("click", () => this._stepCount(-1));
-    els.more.addEventListener("click", () => this._stepCount(1));
+    press(els.fewer, () => this._stepCount(-1));
+    press(els.more, () => this._stepCount(1));
     els.count.addEventListener("input", () => {
       const count = Number(els.count.value);
       if (!isInt(count) || count < 1) return;
@@ -1233,7 +1304,7 @@ class TrimlightPatternDesigner extends HTMLElement {
       const dot = this._draft.dots[this._selected];
       if (dot) els.count.value = String(dot.count);
     });
-    els.insert.addEventListener("click", () => {
+    press(els.insert, () => {
       const dots = this._draft.dots;
       const dot = dots[this._selected];
       if (!dot || dots.length >= MAX_COLORS) return;
@@ -1265,9 +1336,9 @@ class TrimlightPatternDesigner extends HTMLElement {
       this._edited();
     });
     els.live.addEventListener("change", () => this._onLiveToggled());
-    els.show.addEventListener("click", () => this._show());
-    els.save.addEventListener("click", () => this._onSave());
-    els.delete.addEventListener("click", () => this._onDelete());
+    press(els.show, () => this._show());
+    press(els.save, () => this._onSave());
+    press(els.delete, () => this._onDelete());
     els.confirmYes.addEventListener("click", () => this._answer(true));
     els.confirmNo.addEventListener("click", () => this._answer(false));
 
@@ -1286,9 +1357,10 @@ class TrimlightPatternDesigner extends HTMLElement {
       this._gallery.occasion = els.occasion.value;
       this._renderPanels();
     });
-    els.galleryRetry.addEventListener("click", () => this._loadGallery());
+    press(els.galleryRetry, () => this._loadGallery());
     els.galleryList.addEventListener("click", (event) => {
       const button = event.target.closest("button[data-entry]");
+      if (!button || isHeld(button)) return;
       const entries = this._gallery.entries;
       const entry = button && entries ? entries[Number(button.dataset.entry)] : null;
       if (entry) this._openShared(entry.pattern, "the gallery");
@@ -1298,7 +1370,7 @@ class TrimlightPatternDesigner extends HTMLElement {
       this._importProblem = null;
       this._renderPanels();
     });
-    els.importOpen.addEventListener("click", () => this._onImport());
+    press(els.importOpen, () => this._onImport());
     els.shareCode.addEventListener("focus", () => els.shareCode.select());
     els.copy.addEventListener("click", () => this._copyCode());
     els.toGallery.addEventListener("click", () => this._toGallery());
@@ -1315,8 +1387,9 @@ class TrimlightPatternDesigner extends HTMLElement {
         this._render();
       }
     });
-    els.backup.addEventListener("click", () => this._onBackup());
-    els.restore.addEventListener("click", () => this._onRestore());
+    press(els.backup, () => this._onBackup());
+    press(els.restore, () => this._onRestore());
+    press(els.backupRetry, () => this._loadBackup());
   }
 
   // ------------------------------------------------------------------ //
@@ -1527,6 +1600,19 @@ class TrimlightPatternDesigner extends HTMLElement {
         this._baseline = serialise(fresh);
         this._selected = this._within(this._selected);
       }
+    } else if (!this._busy && !this._justSaved && !this._info.overlaysProblem) {
+      // Snow or lightning the controller has as the card does is saved, such
+      // as what a save set but could not see set, so that it is not left to
+      // save again. Read only from a list that has the controller's own.
+      const base = JSON.parse(this._baseline);
+      let caught = false;
+      for (const key of ["snow", "lightning"]) {
+        if (source[key] === this._draft[key] && base[key] !== source[key]) {
+          base[key] = source[key];
+          caught = true;
+        }
+      }
+      if (caught) this._baseline = JSON.stringify(base);
     }
   }
 
@@ -1769,7 +1855,9 @@ class TrimlightPatternDesigner extends HTMLElement {
   }
 
   _ask(text, label, danger, action, place = "main") {
-    this._confirm = { text, label, danger, action, place };
+    // Where focus goes back to once the question is answered.
+    const opener = this.shadowRoot.activeElement;
+    this._confirm = { text, label, danger, action, place, opener };
     // What was said before is about something else.
     if (this._message && this._message.kind !== "error") this._say(null);
     this._render();
@@ -1779,9 +1867,17 @@ class TrimlightPatternDesigner extends HTMLElement {
   _answer(yes) {
     const confirm = this._confirm;
     if (!confirm) return;
+    const els = this._els;
+    const had = this.shadowRoot.activeElement;
     this._confirm = null;
     if (yes) confirm.action();
     this._render();
+    // Back where the question was asked from, or to what took its place:
+    // unless focus was put somewhere else meanwhile.
+    if (had && had !== els.confirmNo && had !== els.confirmYes) return;
+    const opener = confirm.opener;
+    const back = canFocus(opener) ? opener : opener ? this._focusInstead(opener) : null;
+    if (canFocus(back)) back.focus();
   }
 
   /**
@@ -1869,6 +1965,23 @@ class TrimlightPatternDesigner extends HTMLElement {
     const setOverlays = Object.keys(overlays).length > 0;
     const savePattern = !(existing && existing.name === this._source && !this._patternDirty());
     const target = savePattern ? name : existing.name;
+    if (!savePattern && !setOverlays) {
+      // Nothing to send: the controller's list has the snow and lightning on
+      // the card already, such as ones a save set but could not see set.
+      const unsure = this._info && this._info.overlaysProblem;
+      if (unsure) {
+        this._say("error", unsure);
+      } else {
+        this._baseline = JSON.stringify({
+          ...JSON.parse(this._baseline),
+          snow: had.snow,
+          lightning: had.lightning,
+        });
+        this._say("info", `'${target}' is saved like this already.`);
+      }
+      this._render();
+      return Promise.resolve(false);
+    }
     // The baseline once the snow and lightning alone are saved.
     const after = JSON.stringify({ ...JSON.parse(this._baseline), ...overlays });
     const wait = this._comesOnFirst()
@@ -1969,8 +2082,10 @@ class TrimlightPatternDesigner extends HTMLElement {
     const gallery = this._gallery;
     if (gallery.loading) return;
     gallery.loading = true;
+    // Read again after it failed: Try again stays, held, until it is read.
+    gallery.retrying = Boolean(gallery.error);
     gallery.error = null;
-    this._renderPanels();
+    this._keepFocus(() => this._renderPanels());
     try {
       gallery.entries = await readGallery();
     } catch (err) {
@@ -1981,7 +2096,8 @@ class TrimlightPatternDesigner extends HTMLElement {
         " Check the connection and try again, or see it on GitHub.";
     } finally {
       gallery.loading = false;
-      this._renderPanels();
+      gallery.retrying = false;
+      this._keepFocus(() => this._renderPanels());
     }
   }
 
@@ -2111,8 +2227,10 @@ class TrimlightPatternDesigner extends HTMLElement {
     if (!entityId || !this._hass) return;
     this._backupRead += 1;
     const read = this._backupRead;
-    this._backup = { entityId, loading: true };
-    this._renderBackup();
+    // Read again after it failed: Try again stays, held, until it is read.
+    const was = this._backupFor(entityId);
+    this._backup = { entityId, loading: true, retrying: Boolean(was && was.error) };
+    this._keepFocus(() => this._renderBackup());
     let backup;
     try {
       const answer = await this._call(this._domain, "get_backup", {}, entityId);
@@ -2131,7 +2249,7 @@ class TrimlightPatternDesigner extends HTMLElement {
     }
     if (read !== this._backupRead || entityId !== this._entityId) return;
     this._backup = backup;
-    this._renderBackup();
+    this._keepFocus(() => this._renderBackup());
   }
 
   /** When a backup was made, written the way the user reads times, or "". */
@@ -2165,18 +2283,23 @@ class TrimlightPatternDesigner extends HTMLElement {
       );
       this._loadBackup();
     };
-    if (backup && backup.backedUp) {
-      const when = this._when(backup);
-      this._ask(
-        `Replace the backup${when ? ` from ${when}` : ""} with a new one? The cloud keeps only one.`,
-        "Back up",
-        false,
-        go,
-        "backup"
-      );
+    // Made without asking only when the cloud is known to hold none: it
+    // keeps one, and a new one takes the place of the one it has.
+    if (backup && !backup.loading && !backup.error && !backup.backedUp) {
+      go();
       return;
     }
-    go();
+    const when = backup && backup.backedUp ? this._when(backup) : "";
+    this._ask(
+      backup && backup.backedUp
+        ? `Replace the backup${when ? ` from ${when}` : ""} with a new one? The cloud keeps only one.`
+        : "The cloud may already hold a backup of this controller, and a new one" +
+            " replaces it. Back up now?",
+      "Back up",
+      false,
+      go,
+      "backup"
+    );
   }
 
   _onRestore() {
@@ -2266,6 +2389,64 @@ class TrimlightPatternDesigner extends HTMLElement {
   // ------------------------------------------------------------------ //
 
   _render() {
+    if (this._els && this._hass) this._keepFocus(() => this._draw());
+  }
+
+  /**
+   * Draw the card, or part of it, and give focus a place near where it was
+   * if the control that had it is hidden, disabled or made again: focus that
+   * drops to the page leaves a keyboard user at its top.
+   */
+  _keepFocus(draw) {
+    const had = this.shadowRoot.activeElement;
+    const could = canFocus(had);
+    draw();
+    if (could && !canFocus(had)) {
+      const next = this._focusInstead(had);
+      if (canFocus(next)) next.focus();
+    }
+  }
+
+  /** Where focus goes from a control that can no longer have it, or null. */
+  _focusInstead(had) {
+    const els = this._els;
+    const first = (...elements) => elements.find(canFocus) || null;
+    // A question that is open has it.
+    if (this._confirm) return els.confirmNo;
+    // Once one is answered, _answer puts it back where it was asked from.
+    if (had === els.confirmNo || had === els.confirmYes) return null;
+    if (had.classList.contains("swatch")) {
+      // The colors of one's own are made again when they change.
+      const same = [...els.presets.children, ...els.own.children].find(
+        (button) => button.dataset.color === had.dataset.color
+      );
+      return first(same, els.pick);
+    }
+    if (els.stepper.contains(had) || els.tools.contains(had)) {
+      // The dot that is selected now, after the last one was removed.
+      return first(els.dots.children[this._selected]);
+    }
+    if (els.gallery.contains(had)) {
+      // The gallery closes once a pattern is opened from it.
+      if (els.gallery.hidden) return first(els.name);
+      return first(
+        els.occasion,
+        els.galleryList.querySelector("button"),
+        els.galleryPage,
+        els.galleryToggle
+      );
+    }
+    if (els.importPanel.contains(had)) return first(els.name);
+    if (els.backupBox.contains(had)) return first(els.backup, els.restore, els.backupSummary);
+    // Delete, once the pattern is gone.
+    if (els.actions.contains(had)) return first(els.saved, els.name);
+    if (els.custom.contains(had) || els.builtin.contains(had)) {
+      return first(els.kinds.querySelector('[aria-pressed="true"]'));
+    }
+    return null;
+  }
+
+  _draw() {
     const els = this._els;
     if (!els || !this._hass) return;
     const config = this._config;
@@ -2383,8 +2564,9 @@ class TrimlightPatternDesigner extends HTMLElement {
     } else if (!naming.existing && this._source !== null) {
       nameHint = `Saving under this name makes a new pattern; '${this._source}' stays as it is.`;
     }
-    els.nameHint.textContent = nameHint;
+    setText(els.nameHint, nameHint);
     els.nameHint.classList.toggle("bad", Boolean(naming.problem));
+    markInvalid(els.name, Boolean(naming.problem) && !naming.quiet);
 
     for (const button of els.kinds.children) {
       button.setAttribute("aria-pressed", String(button.dataset.kind === draft.kind));
@@ -2448,9 +2630,10 @@ class TrimlightPatternDesigner extends HTMLElement {
     if (selected) {
       els.editorWhich.textContent = `Dot ${at + 1}`;
       if (this.shadowRoot.activeElement !== els.count) setValue(els.count, selected.count);
-      els.fewer.disabled = selected.count <= 1;
-      els.more.disabled = selected.count >= MAX_COUNT;
-      els.insert.disabled = dots.length >= MAX_COLORS;
+      hold(els.fewer, selected.count <= 1);
+      hold(els.more, selected.count >= MAX_COUNT);
+      hold(els.insert, dots.length >= MAX_COLORS);
+      markInvalid(els.count, selected.count > MAX_COUNT);
     } else {
       els.editorTip.textContent = dots.length
         ? `Tap a color to add it as dot ${at + 1}, or tap a dot to change it.`
@@ -2518,15 +2701,30 @@ class TrimlightPatternDesigner extends HTMLElement {
       els.confirmText.textContent = asking.text;
       els.confirmYes.textContent = asking.label;
       els.confirmYes.classList.toggle("danger", asking.danger);
+      // Read with the question, which each of its buttons is described by.
+      els.confirm.setAttribute("aria-label", asking.label);
     }
     els.live.checked = this._live;
     els.live.disabled = !this._reachable();
-    els.show.disabled = !ready || !((source && !dirty) || !problem);
-    els.save.disabled =
+    hold(els.show, !ready || !((source && !dirty) || !problem));
+    const saveHeld =
       !ready || !changeable || Boolean(problem) || Boolean(naming.problem) ||
       Boolean(source && !dirty);
+    hold(els.save, saveHeld);
+    // Why Save is held, for a screen reader to say on it. While the card is
+    // busy, the status line says what it is doing.
+    let saveWhy = "";
+    if (saveHeld && !this._busy) {
+      if (!this._reachable()) saveWhy = "Nothing can be saved while the controller is offline.";
+      else if (!info) saveWhy = "The patterns saved on the controller have not been read.";
+      else if (info.problem) saveWhy = info.problem;
+      else if (problem) saveWhy = problem;
+      else if (naming.problem) saveWhy = naming.problem;
+      else saveWhy = "Nothing has changed since it was saved.";
+    }
+    setText(els.saveWhy, saveWhy);
     els.delete.hidden = !source;
-    els.delete.disabled = !ready || !changeable || !on || Boolean(source && source.inUse);
+    hold(els.delete, !ready || !changeable || !on || Boolean(source && source.inUse));
 
     const hints = [];
     if (source && source.inUse) {
@@ -2555,8 +2753,9 @@ class TrimlightPatternDesigner extends HTMLElement {
     els.importToggle.setAttribute("aria-expanded", String(this._importOpen));
     els.gallery.hidden = !this._galleryOpen;
     els.importPanel.hidden = !this._importOpen;
-    els.importHint.textContent = this._importProblem || "";
-    els.importOpen.disabled = Boolean(this._busy);
+    setText(els.importHint, this._importProblem || "");
+    markInvalid(els.importCode, Boolean(this._importProblem));
+    hold(els.importOpen, Boolean(this._busy));
     if (this._galleryOpen) this._renderGallery();
 
     els.shareToggle.setAttribute("aria-expanded", String(this._sharing));
@@ -2591,7 +2790,9 @@ class TrimlightPatternDesigner extends HTMLElement {
     ]);
     setValue(els.occasion, gallery.occasion);
     els.occasion.hidden = !entries.length;
-    els.galleryRetry.hidden = !gallery.error || gallery.loading;
+    // Try again stays, held, while it is read again, so that focus on it stays.
+    els.galleryRetry.hidden = !gallery.error && !gallery.retrying;
+    hold(els.galleryRetry, gallery.loading);
     let hint = "";
     if (gallery.loading) hint = "Reading the gallery from GitHub\u2026";
     else if (gallery.error) hint = gallery.error;
@@ -2611,7 +2812,7 @@ class TrimlightPatternDesigner extends HTMLElement {
       els.galleryList.replaceChildren(...items);
     }
     for (const button of els.galleryList.querySelectorAll("button")) {
-      button.disabled = Boolean(this._busy);
+      hold(button, Boolean(this._busy));
     }
   }
 
@@ -2669,8 +2870,11 @@ class TrimlightPatternDesigner extends HTMLElement {
     els.backupState.textContent = text;
     const on = this._isOn();
     const ready = this._reachable() && !this._busy && on;
-    els.backup.disabled = !ready || Boolean(backup && backup.loading);
-    els.restore.disabled = !ready || !(backup && backup.backedUp);
+    hold(els.backup, !ready || Boolean(backup && backup.loading));
+    hold(els.restore, !ready || !(backup && backup.backedUp));
+    // Try again after a read that failed, held while it is read again.
+    els.backupRetry.hidden = !(backup && (backup.error || (backup.loading && backup.retrying)));
+    hold(els.backupRetry, Boolean(backup && backup.loading));
     els.backupHint.textContent =
       this._reachable() && !on
         ? "Turn the lights on to back up or restore: the controller takes neither while it is off."
