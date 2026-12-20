@@ -46,17 +46,19 @@ Saving, deleting and listing patterns, snow and lightning, and backups all work 
 
 One heads-up: saving a pattern uses the same commands the color picker has used all along. Deleting a pattern, bulbs that stay off, snow and lightning, and backups are new, and so far they've been tested against a simulated controller, not on real lights. If any of them acts up on yours, please [open an issue](https://github.com/Michael-Civitillo/trimlight-edge-ha/issues).
 
-### 🏷️ Change of plans: the name stays
+### 🏷️ Change of plans: the name stays, for now
 
-1.6.0 said this integration would get a new internal name in 2.0, `trimlight_edge`. That's off, and there's nothing to rename.
+1.6.0 said this integration would get a new internal name in 2.0, `trimlight_edge`. That's on hold, and there's nothing to rename.
 
 Here's what happened. Home Assistant 2026.12 added a **Trimlight** integration of its own, for the Edge Pro over your home network, and it goes by the same internal name this one has always had: `trimlight`. A new name would have let the two run side by side. But Home Assistant 2026.11 also swapped HACS for its built-in Marketplace, and the Marketplace won't update an integration to a new name. You'd have had to delete your lights and set them up again, and lose the names and areas you gave them along the way. Not worth it.
 
-So it stays `trimlight`, which means:
+So for now it stays `trimlight`, which means:
 
 - `trimlight.show_pattern` and your automations keep working as they are.
 - On Home Assistant 2026.12 and newer, Trimlight Edge is labelled "Custom integration that replaces a Core component", and the built-in Trimlight integration can't be used while it's installed. That was already the case with 1.6.0.
 - New installs from the Marketplace ask you to confirm that Trimlight Edge replaces the built-in integration. Updates don't ask.
+
+If that ever changes, you'll hear about it in the release notes first.
 
 ### 🚚 Updating
 

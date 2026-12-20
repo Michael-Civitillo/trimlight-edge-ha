@@ -9,6 +9,10 @@ I built this integration because I have Trimlight Edge lights on my house and wa
 
 This connects to the Trimlight cloud API and exposes each of your controllers as a light entity — on/off, color picker, brightness, and switching between your saved effects. It also comes with a [pattern designer](#-pattern-designer) for your dashboard, so you can make your own patterns without opening the Trimlight app. If you have Trimlight Edge lights and run Home Assistant, this is for you.
 
+![The Pattern Designer card in light and dark themes: a rainbow pattern of 30 colors with a preview strip of the lights, and the gallery of patterns other Trimlight owners have shared](images/pattern-designer-showcase.png)
+
+**🎨 Meet the [Pattern Designer](#-pattern-designer):** design your own patterns right on your dashboard, try them on your lights, and share them with other Trimlight owners.
+
 ---
 
 ## 🎯 What You Can Do
@@ -84,7 +88,7 @@ Home Assistant 2026.12 added a built-in **Trimlight** integration. It's for the 
 - The built-in Trimlight integration can't be used while Trimlight Edge is installed.
 - Installing Trimlight Edge from the Marketplace asks you to confirm that it replaces the built-in integration. Updates don't ask.
 
-Version 1.6.0 said this integration would move to a new internal name, `trimlight_edge`, so the two could run side by side. That's off: Home Assistant's Marketplace won't update an integration to a new name, so everyone would have had to set their lights up again. The name stays `trimlight`, and so do the actions, such as `trimlight.show_pattern`.
+Version 1.6.0 said this integration would move to a new internal name, `trimlight_edge`, so the two could run side by side. That's on hold: Home Assistant's Marketplace won't update an integration to a new name, so everyone would have had to set their lights up again. For now the name stays `trimlight`, and so do the actions, such as `trimlight.show_pattern`, so there's nothing to rename. If that ever changes, you'll hear about it in the release notes first.
 
 ---
 
